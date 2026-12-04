@@ -2067,6 +2067,11 @@ std::vector<Player*> MultiboxAltsOf(Player* main)
         if (!member || member == main || !member->IsInWorld() || !IsPlayerbot(member))
             continue;
 
+        // Only the main's own account's altbots.
+        if (!member->GetSession() || !main->GetSession() ||
+            member->GetSession()->GetAccountId() != main->GetSession()->GetAccountId())
+            continue;
+
         PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
         if (memberAI && memberAI->GetMaster() == main && TofuAutonomousAlt::IsMultiboxAlt(member))
             alts.push_back(member);
