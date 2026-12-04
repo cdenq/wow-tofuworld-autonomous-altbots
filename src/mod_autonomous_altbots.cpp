@@ -600,10 +600,18 @@ void SaveActionBarsForBot(Player* bot)
 // World thread, at a real player's login (after the core sent the stored buttons; they are sent again if changed).
 void RestoreActionBarsForPlayer(Player* player)
 {
-    if (!g_Config.keepActionBars || !player)
+    if (!player)
         return;
 
     ObjectGuid::LowType const lowGuid = player->GetGUID().GetCounter();
+
+    // Off: a copy left from when it was on is stale (bot logins never refresh one), so it goes now.
+    if (!g_Config.keepActionBars)
+    {
+        CharacterDatabase.Execute("DELETE FROM tofu_autoalt_action_snapshot WHERE guid = {}", lowGuid);
+        return;
+    }
+
     QueryResult result = CharacterDatabase.Query(
         "SELECT spec, button, action, type FROM tofu_autoalt_action_snapshot WHERE guid = {}", lowGuid);
     if (!result)
