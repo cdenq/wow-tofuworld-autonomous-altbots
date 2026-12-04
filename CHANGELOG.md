@@ -3,6 +3,25 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.17] - 2026-12-04 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- `.autoalt party join` with all five members playing converts the party group to a raid group so the player fits (it refused before). Once no real player is left in it, the raid is disbanded and the party regroups as a normal party at the next check.
+- Multibox acts only on the main's own account's altbots (it acted on any multibox altbot he led).
+- `.autoalt stop <name>` refuses a character that is not on, so it cannot log out random bots or other bots.
+
+### Fixed
+
+- Multibox abandon clears the bots' quest-log slot (and their timed-quest and PvP-quest state), as a client abandon does; before, the quest stayed in the log as a ghost entry.
+- Multibox vendor never sells kept items (`KeepItems`) or profession tools (totem-category items and fishing poles).
+- Deleting a character also removes it from the enrolled set, the stop watch, the solo hub state, and the playerbots registry (a reused GUID started out enrolled).
+- `.autoalt reload` logs out and clears characters no longer selected, and gives the ones still playing their Hardcore flag back at once (the reload cleared it until the next check).
+- An alt does not log in as a bot while a game client of its account is loading a character.
+- With `KeepActionBars = 0`, a real-client login deletes that character's saved action-bar copy, so turning the option on again later never restores weeks-old bars.
+- An alt on a solo hub trip is not grouped or made party leader mid-trip.
+- With `Hub.Enable = 1` and `Hub.Escape.Enable = 0`, an alt whose homebind is in the hub area stays there instead of being teleported home every check.
+
 ## [1.0.1-tofu.16] - 2026-11-28 (Tofu Worldview fork, branch tofu)
 
 ### Added

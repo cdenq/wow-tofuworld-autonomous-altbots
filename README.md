@@ -10,11 +10,11 @@ This is the `tofu` branch, a fork of [Gutwormy/mod-autonomous-altbots](https://g
 - **Hunter ammo:** below `AutonomousAltBots.Restock.AmmoThreshold`, a hunter that can afford ammo walks to the nearest friendly ammo vendor on its map and buys with its own gold; without gold it keeps grinding.
 - **Challenge modes:** a Quest Only alt does not grind; Hardcore characters cannot be turned on (`AutonomousAltBots.Challenge.AllowHardcore`), and a Hardcore alt that dies is turned off and logged out for good.
 - **Hardcore survival** (with `AllowHardcore = 1`): no new fight below 80% health (it eats first), flee below 30%, targets at most 2 levels above, no level-up teleport, no PvP (`AutonomousAltBots.Hardcore.*`).
-- **Parties** (`AutonomousAltBots.Party.Enable = 1`): a party is a fixed set of up to 5 enrolled alts from any accounts (`.autoalt party ...`). Members that are playing group together, the lowest-level member leads, and the rest follow it, teleporting to it on the same map or another map when more than `Party.RegroupDistance` yards away. Followers turn in and accept quests at the NPCs the leader visits. Quests are chosen for the members present: a group quest needs at least its suggested player count present, and an elite quest at least `Party.EliteMinMembers`; a quest already in the log is kept while the full roster would qualify. An alt not in a party never groups with anyone except a real player who may control it. A real player who may control a member can invite just that member out of the party (it rejoins when it leaves that group), or lead the whole party with `.autoalt party join <party>`. A party is all challenge characters (any hard mode except Progression) or none. Known limit: a quest that starts from an item the leader loots does not reach the followers.
+- **Parties** (`AutonomousAltBots.Party.Enable = 1`): a party is a fixed set of up to 5 enrolled alts from any accounts (`.autoalt party ...`). Members that are playing group together, the lowest-level member leads, and the rest follow it, teleporting to it on the same map or another map when more than `Party.RegroupDistance` yards away. Followers turn in and accept quests at the NPCs the leader visits. Quests are chosen for the members present: a group quest needs at least its suggested player count present, and an elite quest at least `Party.EliteMinMembers`; a quest already in the log is kept while the full roster would qualify. An alt not in a party never groups with anyone except a real player who may control it. A real player who may control a member can invite just that member out of the party (it rejoins when it leaves that group), or lead the whole party with `.autoalt party join <party>` (a full party becomes a raid group while you lead it, and regroups as a party after you leave). A party is all challenge characters (any hard mode except Progression) or none. Known limit: a quest that starts from an item the leader loots does not reach the followers.
 - **Dungeons** (`AutonomousAltBots.Dungeon.Enable = 1`, needs parties and the Tofu fork of mod-dungeon-clear, https://github.com/cdenq/wow-tofuworld-dungeon-clear branch `tofu`): a party queues through the Dungeon Finder for the lowest dungeon it has not cleared, with one tank and one healer assigned. A free party smaller than five gets pool bots to fill it; a challenge party goes only as a full five of its own members. mod-dungeon-clear runs the clear (no post-combat resurrection when a member is Hardcore). When the run ends the party is teleported out, regroups, and goes back to questing; once every dungeon in range is cleared it repeats one per level. Members decline outside invites while queued or inside. `.autoalt party list <party>` shows what the party is doing.
 - **Self Crafted** (`AutonomousAltBots.SelfCrafted.*`): an alt on the Self Crafted challenge learns its class's profession list (existing professions are kept), pays for ranks and recipes, crafts toward the best upgrade it can make (else a skill-up), and steers toward the materials: mining, skinnable beasts, humanoids for cloth, disenchanting, and prospecting. Gear it cannot wear is disenchanted (enchanters) or sold. `.autoalt status <name>` shows its professions and goal.
 - **Restock trips** (`AutonomousAltBots.Hub.Enable = 1`): when bags fill, gear wears out, ammo runs low, a tool is missing, a forge or anvil craft is ready, or a profession rank is waiting, a solo alt or the whole party teleports to the guild hub, each bot walks its own errands (sell and repair, ammo, class trainer, profession trainers, tools, reagents, recipes, forge and anvil), and they teleport back together.
-- **Leaving the hub** (`AutonomousAltBots.Hub.Escape.Enable = 1`): an alt that logs in at the guild hub, or stands idle there for `Hub.Escape.IdleSeconds`, teleports back to its quests: the point it left for its last hub trip or dungeon queue (kept across restarts), else an NPC of a quest in its log, else a zone for its level (not for Hardcore alts). Fixes alts whose homebind is the hub staying there.
+- **Leaving the hub** (`AutonomousAltBots.Hub.Escape.Enable = 1`): an alt that logs in at the guild hub, or stands idle there for `Hub.Escape.IdleSeconds`, teleports back to its quests: the point it left for its last hub trip or dungeon queue (kept across restarts), else an NPC of a quest in its log, else a zone for its level (not for Hardcore alts). Fixes alts whose homebind is the hub staying there. With it off, an alt whose homebind is in the hub area stays at the hub instead of being sent home every check.
 - **Data safety:** enrolled alts are never in the random bot pool, so the random-bot randomize step (which empties bags) never runs on them.
 
 ---
@@ -48,7 +48,7 @@ with stock AzerothCore without the Playerbots fork and `mod-playerbots`.
 - Rejects random-bot and add-class accounts to avoid lifecycle conflicts.
 - Handles an in-flight login when an administrator disables a character.
 - GM and console commands for starting, stopping, listing, inspecting, and reloading selections.
-- Multibox (`AutonomousAltBots.Multibox.*`): a real player's own altbots in his group complete and are rewarded for each quest he turns in that is in their own log (taking and equipping their best reward), copy his abandons, train when he opens a trainer, sell, repair, and restock ammo and reagents when he opens a vendor, and deposit their unbound goods when he opens the guild bank.
+- Multibox (`AutonomousAltBots.Multibox.*`): a real player's own altbots (characters on his own account) in his group complete and are rewarded for each quest he turns in that is in their own log (taking and equipping their best reward), copy his abandons, train when he opens a trainer, sell (never kept items or profession tools), repair, and restock ammo and reagents when he opens a vendor, and deposit their unbound goods when he opens the guild bank.
 
 ## Existing related functionality
 
@@ -114,18 +114,18 @@ Commands require AzerothCore's GM command permission.
 | Command | Effect |
 |---|---|
 | `.autoalt start <character>` | Persistently enable the character and log it in. |
-| `.autoalt stop <character>` | Log the character out and keep it offline. |
+| `.autoalt stop <character>` | Log the character out and keep it offline. Only for a character that is on. |
 | `.autoalt enable <character>` | Alias for `start`. |
 | `.autoalt disable <character>` | Alias for `stop`. |
 | `.autoalt status <character>` | Show desired and current online state. |
 | `.autoalt list` | List every enabled autonomous alt. |
-| `.autoalt reload` | Reload selections from `character_settings` and parties from `tofu_autoalt_party`. |
+| `.autoalt reload` | Reload selections from `character_settings` and parties from `tofu_autoalt_party`. Characters no longer selected log out. |
 | `.autoalt party create <party>` | Create a party (1 to 32 letters, digits, `-`, or `_`). Any player; the creator owns it. |
 | `.autoalt party add <party> <character>` | Add an enrolled alt. Same permission as `start`; at most 5 members. |
 | `.autoalt party remove <character>` | Take a character out of its party. The character's account, the party owner, or a GM. |
 | `.autoalt party disband <party>` | Delete the party. The owner or a GM. |
 | `.autoalt party list [party]` | List parties, or one party's members and their state. |
-| `.autoalt party join <party>` | Join the party's group and lead it. You must be ungrouped and allowed to control every member playing. |
+| `.autoalt party join <party>` | Join the party's group and lead it. You must be ungrouped and allowed to control every member playing. A full party becomes a raid group while you lead it. |
 
 The original `.autonomousalt` namespace remains available as a backward-compatible alias. Use the complete `.autoalt`
 name rather than a shorter abbreviation because AzerothCore also provides an `.autobroadcast` command.

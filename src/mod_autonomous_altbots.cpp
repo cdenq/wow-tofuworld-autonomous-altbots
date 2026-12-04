@@ -101,7 +101,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.16";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.17";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 STOP_WATCH_DURATION_MS = 30000;
 
@@ -2041,7 +2041,9 @@ void RescueStranded(Player* bot)
 
     if (!g_Config.hubEscapeEnable)
     {
-        if (g_Config.hubEnable)
+        // A homebind inside the hub area would send it back here every check: it stays.
+        if (g_Config.hubEnable &&
+            !PointInHubArea(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ))
             TeleportHome(bot);
         return;
     }
