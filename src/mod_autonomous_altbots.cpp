@@ -2330,14 +2330,31 @@ void MultiboxAbandonQuest(Player* main, uint32 questId)
 {
     for (Player* alt : MultiboxAltsOf(main))
     {
-        if (alt->FindQuestSlot(questId) >= MAX_QUEST_LOG_SIZE)
+        uint16 const slot = alt->FindQuestSlot(questId);
+        if (slot >= MAX_QUEST_LOG_SIZE)
             continue;
 
         if (!alt->TakeQuestSourceItem(questId, false))
             continue;
+
+        // As WorldSession::HandleQuestLogRemoveQuest does for a quest-log slot (AbandonQuest leaves the slot set).
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
+        {
+            if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED))
+                alt->RemoveTimedQuest(questId);
+
+            if (quest->HasFlag(QUEST_FLAGS_FLAGS_PVP))
+            {
+                alt->pvpInfo.IsHostile = alt->pvpInfo.IsInHostileArea || alt->HasPvPForcingQuest();
+                alt->UpdatePvPState();
+            }
+        }
+
         alt->AbandonQuest(questId);
         alt->RemoveActiveQuest(questId);
         alt->RemoveTimedAchievement(ACHIEVEMENT_TIMED_TYPE_QUEST, questId);
+        alt->SetQuestSlot(slot, 0);
+        alt->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_QUEST_ABANDONED, 1);
     }
 }
 
