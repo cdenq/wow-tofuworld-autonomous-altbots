@@ -776,6 +776,15 @@ void ProcessParties(bool active)
             eligible.push_back(member);
         }
 
+        // A party group that `.autoalt party join` made a raid (all five playing) is disbanded once no real player is
+        // in it, so the party regroups below as a normal party (the core cannot turn a raid back into a party).
+        for (Player* member : eligible)
+        {
+            Group* raid = member->GetGroup();
+            if (raid && raid->isRaidGroup() && GroupHoldsOnlyParty(raid, partyId))
+                raid->Disband();
+        }
+
         if (eligible.size() < 2)
             continue;
 
@@ -3469,6 +3478,11 @@ public:
             if (!group->IsFull())
                 group->AddMember(member);
         }
+
+        // Every member plays: the full party becomes a raid group so the player fits (ProcessParties disbands it once
+        // no real player is left in it).
+        if (group->IsFull() && !group->isRaidGroup())
+            group->ConvertToRaid();
 
         if (group->IsFull() || !group->AddMember(player))
         {
