@@ -2422,6 +2422,12 @@ void MultiboxVendor(Player* main, Creature* npc)
         for (Item* item : BagItems(alt))
         {
             ItemTemplate const* proto = item->GetTemplate();
+            // Kept items and profession tools (totem category, or the fishing pole weapon subclass) are never sold.
+            if (TofuAutonomousAlt::IsKeptItem(proto->ItemId))
+                continue;
+            if (proto->TotemCategory ||
+                (proto->Class == ITEM_CLASS_WEAPON && proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE))
+                continue;
             if (!proto->SellPrice || proto->Class == ITEM_CLASS_QUEST)
                 continue;
             if (proto->Quality == ITEM_QUALITY_POOR)
