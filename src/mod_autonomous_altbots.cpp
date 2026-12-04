@@ -2854,6 +2854,12 @@ public:
                     continue;
                 }
 
+                // Its owner is loading a character from a game client (perhaps this one): wait for the next check.
+                if (WorldSession* owner =
+                        sWorldSessionMgr->FindSession(sCharacterCache->GetCharacterAccountIdByGuid(guid)))
+                    if (!owner->IsHeadless() && owner->PlayerLoading())
+                        continue;
+
                 sRandomPlayerbotMgr.AddPlayerBot(guid, 0);
                 continue;
             }
