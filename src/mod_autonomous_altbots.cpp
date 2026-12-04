@@ -753,8 +753,8 @@ bool GroupHoldsOnlyParty(Group* group, uint32 partyId)
 }
 
 // Groups each party's eligible online members under its lowest-level member and records the roles for this check.
-// Eligible: enrolled, online as a bot, not with a real player, no pending invite. Fewer than 2 eligible: no party
-// group this check (a lone member plays solo).
+// Eligible: enrolled, online as a bot, not with a real player, no pending invite, not on a hub trip. Fewer than 2
+// eligible: no party group this check (a lone member plays solo).
 void ProcessParties(bool active)
 {
     g_PartyRole.clear();
@@ -779,6 +779,10 @@ void ProcessParties(bool active)
                 continue;
 
             if (member->GetGroupInvite() || GroupedWithRealPlayer(member))
+                continue;
+
+            // On a solo hub trip: not grouped or made leader until it is back.
+            if (TofuAutonomousAlt::IsHubVisitActive(lowGuid))
                 continue;
 
             eligible.push_back(member);
