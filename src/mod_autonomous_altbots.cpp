@@ -1145,6 +1145,34 @@ void SetDesired(ObjectGuid guid, bool enabled)
     }
 }
 
+// `.autoalt reload`: characters no longer enrolled are logged out and cleared as `.autoalt stop` does; the playerbots
+// registry clears every Hardcore flag on reload, so the ones still enrolled and playing get theirs back at once.
+void ReloadDesiredBots()
+{
+    std::unordered_set<ObjectGuid::LowType> const previous = g_DesiredBots;
+    LoadDesiredBots();
+
+    for (ObjectGuid::LowType lowGuid : previous)
+    {
+        if (g_DesiredBots.contains(lowGuid))
+            continue;
+
+        g_CaughtUpThisLogin.erase(lowGuid);
+        g_StopWatchElapsed[lowGuid] = 0;
+        LogoutAutonomousBot(ObjectGuid::Create<HighGuid::Player>(lowGuid));
+        TofuAutonomousAlt::ClearBotState(lowGuid);
+    }
+
+    for (ObjectGuid::LowType lowGuid : g_DesiredBots)
+    {
+        Player* connected = FindConnectedCharacter(ObjectGuid::Create<HighGuid::Player>(lowGuid));
+        if (!connected || !IsPlayerbot(connected))
+            continue;
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(connected))
+            ApplyHardcoreSurvival(connected, botAI, GetChallengeState(connected).hardcore);
+    }
+}
+
 // Turns a character off for good because of its challenge state (Hardcore, or died on Hardcore).
 void TurnOffForChallenge(ObjectGuid guid, char const* reason)
 {
@@ -2965,6 +2993,10 @@ public:
         trans->Append("DELETE FROM tofu_autoalt_return_point WHERE guid = {}", guid);
         g_ReturnPoints.erase(guid);
         RemovePartyMember(guid);
+        g_DesiredBots.erase(guid);
+        g_StopWatchElapsed.erase(guid);
+        g_SoloHub.erase(guid);
+        TofuAutonomousAlt::SetEnabled(guid, false);
     }
 
     // Runs on map threads: only reads the thread-safe registry and queues the character for the world thread.
@@ -3067,6 +3099,13 @@ public:
         ObjectGuid guid;
         if (!ResolveCharacter(handler, name, guid))
             return false;
+
+        // Only an enrolled character: never log out a random bot or anyone else's bot with this.
+        if (!g_DesiredBots.contains(guid.GetCounter()))
+        {
+            handler->PSendSysMessage("{} is not an autonomous alt; nothing to stop.", name);
+            return false;
+        }
 
         SetDesired(guid, false);
         handler->PSendSysMessage("{} is off and logs out now if it was playing on its own.", name);
@@ -3444,7 +3483,7 @@ public:
 
     static bool HandleReload(ChatHandler* handler)
     {
-        LoadDesiredBots();
+        ReloadDesiredBots();
         LoadParties();
         handler->PSendSysMessage("Reloaded {} autonomous alt selection(s) and {} part(ies).", g_DesiredBots.size(),
                                  g_Parties.size());
