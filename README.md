@@ -48,7 +48,7 @@ with stock AzerothCore without the Playerbots fork and `mod-playerbots`.
 - Rejects random-bot and add-class accounts to avoid lifecycle conflicts.
 - Handles an in-flight login when an administrator disables a character.
 - GM and console commands for starting, stopping, listing, inspecting, and reloading selections.
-- Multibox (`AutonomousAltBots.Multibox.*`): a real player's own altbots (characters on his own account) in his group complete and are rewarded for each quest he turns in that is in their own log (taking and equipping their best reward), copy his abandons, train when he opens a trainer, sell (never kept items or profession tools), repair, and restock ammo and reagents when he opens a vendor, and deposit their unbound goods when he opens the guild bank.
+- Multibox (`AutonomousAltBots.Multibox.*`): a real player's own altbots (characters on his own account) in his group complete and are rewarded for each quest he turns in that is in their own log (taking and equipping their best reward), copy his abandons, train when he opens a trainer, sell (never kept items or profession tools), repair, and restock ammo and reagents when he opens a vendor, and deposit their unbound goods when he opens the guild bank. With `Multibox.Gear = 1` they also wear upgrades the moment they loot, win, or are rewarded them, and never wear unbound bind on equip or bind on use gear.
 
 ## Existing related functionality
 

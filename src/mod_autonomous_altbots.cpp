@@ -164,6 +164,7 @@ struct AutonomousAltConfig
     bool multiboxGuildBank = true;
     std::vector<uint8> multiboxGuildBankTabs = { 0, 1 };  // guild bank tabs (0 = first) tried in this order
     uint32 multiboxConsumableKeep = 20;                   // usable consumables kept per item; 0 = no limit
+    bool multiboxGear = false;  // equip upgrades from loot, rolls, and every quest reward at once; never unbound BoE
 };
 
 // Party activity, kept in memory (world thread).
@@ -356,6 +357,7 @@ void LoadConfig()
     g_Config.multiboxReagentTarget = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Multibox.ReagentTarget", 20);
     g_Config.multiboxGuildBank = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.GuildBank", true);
     g_Config.multiboxConsumableKeep = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Multibox.ConsumableKeep", 20);
+    g_Config.multiboxGear = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Gear", false);
     g_Config.multiboxGuildBankTabs.clear();
     std::string const bankTabs = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Multibox.GuildBankTabs", "1,2");
     for (std::string_view token : Acore::Tokenize(bankTabs, ',', false))
@@ -2078,7 +2080,8 @@ enum class MultiboxEventType : uint8
     QuestAbandoned,
     TrainerOpened,
     VendorOpened,
-    GuildBankOpened
+    GuildBankOpened,
+    ItemReceived
 };
 
 struct MultiboxEvent
@@ -2086,7 +2089,9 @@ struct MultiboxEvent
     MultiboxEventType type;
     ObjectGuid main;
     uint32 id = 0;      // quest id
-    ObjectGuid npc;     // trainer, vendor, or guild bank object
+    ObjectGuid npc{};   // trainer, vendor, or guild bank object
+    ObjectGuid alt{};   // ItemReceived: the alt that received the item
+    ObjectGuid item{};  // ItemReceived: the item
 };
 
 std::mutex g_MultiboxMutex;
@@ -2142,7 +2147,8 @@ ItemUsage UsageFor(Player* alt, uint32 itemId)
 // what it wears in that slot, by stats alone: any armor type it can wear counts (a caster druid weighs cloth with
 // intellect against leather with stamina), unlike playerbots' own gear check, which keeps each class to one armor type.
 // 0 when it cannot wear the item (level, proficiency, class, challenge-mode gear rules) or it is no improvement.
-float RewardUpgradeGain(Player* alt, PlayerbotAI* altAI, StatsWeightCalculator& calculator, ItemTemplate const* proto)
+float RewardUpgradeGain(Player* alt, PlayerbotAI* altAI, StatsWeightCalculator& calculator, ItemTemplate const* proto,
+                        int32 randomPropertyId = 0)
 {
     if (proto->Class != ITEM_CLASS_ARMOR && proto->Class != ITEM_CLASS_WEAPON)
         return 0.0f;
@@ -2185,7 +2191,7 @@ float RewardUpgradeGain(Player* alt, PlayerbotAI* altAI, StatsWeightCalculator& 
             worn = score;
     }
 
-    float const gain = calculator.CalculateItem(proto->ItemId) - std::max(worn, 0.0f);
+    float const gain = calculator.CalculateItem(proto->ItemId, randomPropertyId) - std::max(worn, 0.0f);
     return gain > 0.0f ? gain : 0.0f;
 }
 
@@ -2232,6 +2238,58 @@ uint32 PickQuestReward(Player* alt, Quest const* quest, bool& upgrade)
         return static_cast<uint32>(bestUpgrade);
     }
     return bestValue >= 0 ? static_cast<uint32>(bestValue) : 0;
+}
+
+// Multibox.Gear: gear an alt may put on is soulbound (worn before, bind on pickup, quest and dungeon gear, account-bound)
+// or has no binding at all (most white and gray gear). Bind on equip and bind on use items that are not yet bound are
+// never worn: they stay in the bags for the guild bank. A bind on pickup item is bound only once stored, so the test
+// items the gear checks create from a template are judged by the template's binding.
+bool IsWearableBinding(Item const* item)
+{
+    if (item->IsSoulBound() || item->IsBoundAccountWide())
+        return true;
+    switch (item->GetTemplate()->Bonding)
+    {
+        case NO_BIND:
+        case BIND_WHEN_PICKED_UP:
+        case BIND_QUEST_ITEM:
+        case BIND_QUEST_ITEM1:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Multibox.Gear: an item that reached an alt's bags (loot, a roll it won, any quest reward) is worn at once when it
+// raises the alt's stat score, by the same test as turn-in rewards (any armor type it can wear, no 10% margin).
+void MultiboxItemReceived(Player* main, ObjectGuid altGuid, ObjectGuid itemGuid)
+{
+    Player* alt = ObjectAccessor::FindPlayer(altGuid);
+    if (!alt)
+        return;
+    std::vector<Player*> const alts = MultiboxAltsOf(main);
+    if (std::find(alts.begin(), alts.end(), alt) == alts.end())
+        return;
+
+    // Gone (sold, destroyed) or already worn (a turn-in, or playerbots' own gear check, equipped it first).
+    Item* item = alt->GetItemByGuid(itemGuid);
+    if (!item || item->IsEquipped())
+        return;
+    ItemTemplate const* proto = item->GetTemplate();
+    if (!proto || proto->InventoryType == INVTYPE_NON_EQUIP || !IsWearableBinding(item))
+        return;
+
+    PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
+    if (!altAI)
+        return;
+    StatsWeightCalculator calculator(alt);
+    if (RewardUpgradeGain(alt, altAI, calculator, proto, item->GetItemRandomPropertyId()) <= 0.0f)
+        return;
+
+    EquipAction(altAI).EquipItems({ proto->ItemId });
+    if (g_Config.verboseLogging)
+        LOG_INFO("module", "mod-autonomous-altbots: multibox {} equipped {} ({}) on receipt", alt->GetName(),
+                 proto->ItemId, proto->Name1);
 }
 
 bool HasRoomFor(Player* alt, uint32 itemId, uint32 count)
@@ -2699,6 +2757,9 @@ void ProcessMultibox()
                 if (Creature* npc = ObjectAccessor::GetCreature(*main, event.npc))
                     MultiboxVendor(main, npc);
                 break;
+            case MultiboxEventType::ItemReceived:
+                MultiboxItemReceived(main, event.alt, event.item);
+                break;
             case MultiboxEventType::GuildBankOpened:
             {
                 // Once per opening: the client sends the activation again only when the window is reopened.
@@ -2946,6 +3007,23 @@ private:
     }
 };
 
+void QueueReceivedItem(Player* player, Item* item)
+{
+    if (!g_Config.multiboxGear || !player || !item || !item->GetTemplate() ||
+        item->GetTemplate()->InventoryType == INVTYPE_NON_EQUIP || !TofuAutonomousAlt::IsMultiboxAlt(player))
+        return;
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
+    Player* master = botAI ? botAI->GetMaster() : nullptr;
+    if (!master)
+        return;
+    MultiboxEvent event;
+    event.type = MultiboxEventType::ItemReceived;
+    event.main = master->GetGUID();
+    event.alt = player->GetGUID();
+    event.item = item->GetGUID();
+    QueueMultibox(event);
+}
+
 class AutonomousAltBotsPlayerScript : public PlayerScript
 {
 public:
@@ -2953,7 +3031,8 @@ public:
         : PlayerScript("AutonomousAltBotsPlayerScript",
                        { PLAYERHOOK_ON_PLAYER_JUST_DIED, PLAYERHOOK_CAN_GROUP_INVITE, PLAYERHOOK_ON_DELETE_FROM_DB,
                          PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST, PLAYERHOOK_ON_QUEST_ABANDON, PLAYERHOOK_ON_LOGIN,
-                         PLAYERHOOK_ON_SAVE })
+                         PLAYERHOOK_ON_SAVE, PLAYERHOOK_ON_LOOT_ITEM, PLAYERHOOK_ON_QUEST_REWARD_ITEM,
+                         PLAYERHOOK_ON_GROUP_ROLL_REWARD_ITEM, PLAYERHOOK_CAN_EQUIP_ITEM })
     {
     }
 
@@ -2985,6 +3064,35 @@ public:
     {
         if (g_Config.multiboxQuests && IsMultiboxMain(player))
             QueueMultibox({ MultiboxEventType::QuestAbandoned, player->GetGUID(), questId, {} });
+    }
+
+    // Map threads (the world thread for a multibox turn-in): an item a multibox alt receives is queued, by GUID, for the
+    // world thread, which equips it if it is an upgrade (Multibox.Gear).
+    void OnPlayerLootItem(Player* player, Item* item, uint32 /*count*/, ObjectGuid /*lootguid*/) override
+    {
+        QueueReceivedItem(player, item);
+    }
+
+    void OnPlayerQuestRewardItem(Player* player, Item* item, uint32 /*count*/) override
+    {
+        QueueReceivedItem(player, item);
+    }
+
+    void OnPlayerGroupRollRewardItem(Player* player, Item* item, uint32 /*count*/, RollVote /*voteType*/,
+                                     Roll* /*roll*/) override
+    {
+        QueueReceivedItem(player, item);
+    }
+
+    // Multibox.Gear: a multibox alt never puts on bind on equip or bind on use gear that is not yet bound. This also
+    // stops playerbots' own gear check (its item usage test calls this hook through PlayerbotAI::CanEquipItem) and the
+    // turn-in reward pick. Gear already worn at login is never touched (not_loading is false then).
+    bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& /*dest*/, Item* pItem, bool /*swap*/,
+                              bool not_loading) override
+    {
+        if (!g_Config.multiboxGear || !not_loading || !pItem || IsWearableBinding(pItem))
+            return true;
+        return !TofuAutonomousAlt::IsMultiboxAlt(player);
     }
 
     // World thread (CMSG_GROUP_INVITE is thread-unsafe). The core refuses an invite to anyone already in a group, and

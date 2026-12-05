@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.18] - 2026-12-05 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- `AutonomousAltBots.Multibox.Gear` (dist 0): a multibox alt wears an item the moment it reaches its bags (loot, a roll it won, any quest reward, including quests it turns in itself) when the item raises its stat score, by the same test as the main's turn-ins (any armor type it can wear, no `EquipUpgradeThreshold` margin). Hooks `OnPlayerLootItem`, `OnPlayerGroupRollRewardItem`, and `OnPlayerQuestRewardItem` queue the item by GUID for the world thread.
+- With `Multibox.Gear = 1` a multibox alt never wears bind on equip or bind on use gear that is not yet bound (`OnPlayerCanEquipItem`), which also covers playerbots' own gear check and the turn-in reward pick; soulbound gear and gear with no binding is worn.
+
 ## [1.0.1-tofu.17] - 2026-12-04 (Tofu Worldview fork, branch tofu)
 
 ### Changed

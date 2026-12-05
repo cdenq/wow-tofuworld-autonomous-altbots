@@ -179,6 +179,11 @@ AutonomousAltBots.Hub.Escape.QuestTarget = 1
 #   GuildBankTabs - guild bank tabs to deposit into, tried in order (1 = first tab)
 #   ConsumableKeep - usable consumables (potions, food, drink, elixirs, flasks, scrolls) kept per item; the rest is
 #                   sold at a vendor he opens or deposited at the guild bank (0 = keep all)
+#   Gear          - 1 = bots wear an item the moment it reaches their bags (loot, a roll they won, any quest reward,
+#                   also quests they turn in themselves) when it raises their stat score, by the same test as his
+#                   turn-ins (any armor type they can wear, no 10% margin); and they never wear bind on equip or bind
+#                   on use gear that is not yet bound (it stays in the bags for the guild bank). Soulbound gear and
+#                   gear with no binding (most white and gray gear) is worn.
 # Bots whisper him when they lack gold, bag space, quest log room, or guild bank room or rights.
 AutonomousAltBots.Multibox.Enable = 0
 AutonomousAltBots.Multibox.Quests = 1
@@ -189,6 +194,7 @@ AutonomousAltBots.Multibox.ReagentTarget = 20
 AutonomousAltBots.Multibox.GuildBank = 1
 AutonomousAltBots.Multibox.GuildBankTabs = "1,2"
 AutonomousAltBots.Multibox.ConsumableKeep = 20
+AutonomousAltBots.Multibox.Gear = 0
 
 # Extra detail in the worldserver log.
 AutonomousAltBots.VerboseLogging = 0
