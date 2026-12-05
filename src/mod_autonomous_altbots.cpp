@@ -87,6 +87,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -101,7 +102,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.17";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.19";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 STOP_WATCH_DURATION_MS = 30000;
 
@@ -165,6 +166,7 @@ struct AutonomousAltConfig
     std::vector<uint8> multiboxGuildBankTabs = { 0, 1 };  // guild bank tabs (0 = first) tried in this order
     uint32 multiboxConsumableKeep = 20;                   // usable consumables kept per item; 0 = no limit
     bool multiboxGear = false;  // equip upgrades from loot, rolls, and every quest reward at once; never unbound BoE
+    bool multiboxGuildBankGold = false;  // at the guild bank, deposit or withdraw gold to each bot's keep amount
 };
 
 // Party activity, kept in memory (world thread).
@@ -358,6 +360,7 @@ void LoadConfig()
     g_Config.multiboxGuildBank = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.GuildBank", true);
     g_Config.multiboxConsumableKeep = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Multibox.ConsumableKeep", 20);
     g_Config.multiboxGear = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Gear", false);
+    g_Config.multiboxGuildBankGold = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.GuildBankGold", false);
     g_Config.multiboxGuildBankTabs.clear();
     std::string const bankTabs = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Multibox.GuildBankTabs", "1,2");
     for (std::string_view token : Acore::Tokenize(bankTabs, ',', false))
@@ -2104,6 +2107,71 @@ void QueueMultibox(MultiboxEvent const& event)
     g_MultiboxEvents.push_back(event);
 }
 
+// Gold keep amounts (table tofu_autoalt_gold_keep, set with .autoalt goldkeep; TofuSetup sends each character's Jamba
+// "Adjust Toon Money While Visiting The Guild Bank" setting). Commands may run on map threads, the guild bank step on
+// the world thread, so the cache is locked.
+struct GoldKeep
+{
+    bool enabled = false;
+    uint32 copper = 0;
+};
+
+std::mutex g_GoldKeepMutex;
+std::unordered_map<ObjectGuid::LowType, GoldKeep> g_GoldKeeps;
+
+void LoadGoldKeeps()
+{
+    std::lock_guard lock(g_GoldKeepMutex);
+    g_GoldKeeps.clear();
+    if (QueryResult result = CharacterDatabase.Query("SELECT guid, enabled, keep_copper FROM tofu_autoalt_gold_keep"))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            GoldKeep keep;
+            keep.enabled = fields[1].Get<uint8>() != 0;
+            keep.copper = fields[2].Get<uint32>();
+            g_GoldKeeps[fields[0].Get<ObjectGuid::LowType>()] = keep;
+        } while (result->NextRow());
+    }
+    LOG_INFO("module", "mod-autonomous-altbots: loaded {} gold keep setting(s)", g_GoldKeeps.size());
+}
+
+// Returns true when the stored setting changed (the database is written only then).
+bool SetGoldKeep(ObjectGuid::LowType guid, GoldKeep const& keep)
+{
+    std::lock_guard lock(g_GoldKeepMutex);
+    auto it = g_GoldKeeps.find(guid);
+    if (it != g_GoldKeeps.end() && it->second.enabled == keep.enabled && it->second.copper == keep.copper)
+        return false;
+    g_GoldKeeps[guid] = keep;
+    CharacterDatabase.Execute("REPLACE INTO tofu_autoalt_gold_keep (guid, enabled, keep_copper) VALUES ({}, {}, {})",
+                              guid, keep.enabled ? 1 : 0, keep.copper);
+    return true;
+}
+
+Optional<uint32> GoldKeepFor(ObjectGuid::LowType guid)
+{
+    std::lock_guard lock(g_GoldKeepMutex);
+    auto it = g_GoldKeeps.find(guid);
+    if (it == g_GoldKeeps.end() || !it->second.enabled)
+        return {};
+    return it->second.copper;
+}
+
+std::string FormatGold(uint32 copper)
+{
+    uint32 const gold = copper / GOLD;
+    uint32 const silver = (copper % GOLD) / SILVER;
+    uint32 const rest = copper % SILVER;
+    std::string text = std::to_string(gold) + "g";
+    if (silver || rest)
+        text += " " + std::to_string(silver) + "s";
+    if (rest)
+        text += " " + std::to_string(rest) + "c";
+    return text;
+}
+
 bool IsMultiboxMain(Player* player)
 {
     return g_Config.multiboxEnable && player && player->GetGroup() && IsRealPlayer(player) &&
@@ -2640,8 +2708,52 @@ void MultiboxVendor(Player* main, Creature* npc)
     }
 }
 
+// Moves the alt's gold to its keep amount, as Jamba-Trade does for a client at the guild bank: everything above the
+// amount is deposited; below it, the difference is withdrawn (capped by the bank's balance; the core refuses more than
+// the rank's daily gold limit). Characters with no setting, or a setting that is off, are left alone.
+void MultiboxGuildBankGold(Guild* guild, Player* alt, PlayerbotAI* altAI)
+{
+    Optional<uint32> const keep = GoldKeepFor(alt->GetGUID().GetCounter());
+    WorldSession* session = alt->GetSession();
+    if (!keep || !session)
+        return;
+
+    uint32 const money = alt->GetMoney();
+    if (money > *keep)
+    {
+        uint32 const amount = money - *keep;
+        uint64 const before = guild->GetTotalBankMoney();
+        guild->HandleMemberDepositMoney(session, amount);
+        if (guild->GetTotalBankMoney() == before)
+        {
+            altAI->TellMaster("I could not deposit " + FormatGold(amount) + ": the guild bank cannot hold more gold.");
+            return;
+        }
+        LOG_INFO("module", "mod-autonomous-altbots: multibox {} deposited {} in the guild bank (keeps {})",
+                 alt->GetName(), FormatGold(amount), FormatGold(*keep));
+    }
+    else if (money < *keep)
+    {
+        uint32 const need = *keep - money;
+        uint32 const amount = static_cast<uint32>(std::min<uint64>(need, guild->GetTotalBankMoney()));
+        if (!amount || !guild->HandleMemberWithdrawMoney(session, amount))
+        {
+            altAI->TellMaster("I could not withdraw " + FormatGold(need) +
+                              " to reach " + FormatGold(*keep) +
+                              ": the guild bank has no gold, or my rank's daily gold limit is too low.");
+            return;
+        }
+        LOG_INFO("module", "mod-autonomous-altbots: multibox {} withdrew {} from the guild bank (keeps {})",
+                 alt->GetName(), FormatGold(amount), FormatGold(*keep));
+        if (amount < need)
+            altAI->TellMaster("The guild bank had only " + FormatGold(amount) + " of the " + FormatGold(need) +
+                              " I needed.");
+    }
+}
+
 // Deposits every unbound item of white quality or better into the configured guild bank tabs, keeping ammo, class
-// reagents, profession tools, quest items, temporary items, consumables it can use, and gear it would equip.
+// reagents, profession tools, quest items, temporary items, consumables it can use, and gear it would equip; then, with
+// Multibox.GuildBankGold, moves its gold to its keep amount.
 void MultiboxGuildBank(Player* main)
 {
     Guild* guild = main->GetGuildId() ? sGuildMgr->GetGuildById(main->GetGuildId()) : nullptr;
@@ -2723,6 +2835,9 @@ void MultiboxGuildBank(Player* main)
         if (g_Config.verboseLogging)
             LOG_INFO("module", "mod-autonomous-altbots: multibox {} deposited {} of {} items in the guild bank",
                      alt->GetName(), toDeposit.size() - failed, toDeposit.size());
+
+        if (g_Config.multiboxGuildBankGold)
+            MultiboxGuildBankGold(guild, alt, altAI);
     }
 }
 
@@ -2859,6 +2974,7 @@ public:
         LoadDesiredBots();
         LoadParties();
         LoadReturnPoints();
+        LoadGoldKeeps();
         if (g_Config.hubEscapeEnable && g_Config.hubEscapeQuestTarget)
             BuildQuestNpcIndex();
         g_StartupElapsed = 0;
@@ -3128,7 +3244,12 @@ public:
         trans->Append("DELETE FROM tofu_autoalt_party_member WHERE guid = {}", guid);
         trans->Append("DELETE FROM tofu_autoalt_action_snapshot WHERE guid = {}", guid);
         trans->Append("DELETE FROM tofu_autoalt_return_point WHERE guid = {}", guid);
+        trans->Append("DELETE FROM tofu_autoalt_gold_keep WHERE guid = {}", guid);
         g_ReturnPoints.erase(guid);
+        {
+            std::lock_guard lock(g_GoldKeepMutex);
+            g_GoldKeeps.erase(guid);
+        }
         RemovePartyMember(guid);
         g_DesiredBots.erase(guid);
         g_StopWatchElapsed.erase(guid);
@@ -3178,6 +3299,7 @@ public:
             { "disable", HandleDisable, SEC_PLAYER, Console::Yes },
             { "status", HandleStatus, SEC_PLAYER, Console::Yes },
             { "list", HandleList, SEC_PLAYER, Console::Yes },
+            { "goldkeep", HandleGoldKeep, SEC_PLAYER, Console::Yes },
             { "reload", HandleReload, SEC_GAMEMASTER, Console::Yes },
             { "party", partyCommandTable },
         };
@@ -3246,6 +3368,43 @@ public:
 
         SetDesired(guid, false);
         handler->PSendSysMessage("{} is off and logs out now if it was playing on its own.", name);
+        return true;
+    }
+
+    // .autoalt goldkeep <character> <gold|off>: the gold a multibox bot keeps when its owner opens the guild bank
+    // (Multibox.GuildBankGold). Any character on the caller's account (GMs and the console: any); TofuSetup sends every
+    // character's Jamba setting at login through the addon command channel.
+    static bool HandleGoldKeep(ChatHandler* handler, std::string name, std::string value)
+    {
+        ObjectGuid guid;
+        if (!ResolveCharacter(handler, name, guid))
+            return false;
+
+        GoldKeep keep;
+        std::string lowered = value;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (lowered != "off")
+        {
+            char* end = nullptr;
+            double const gold = std::strtod(value.c_str(), &end);
+            if (value.empty() || !end || *end != '\0' || !std::isfinite(gold) || gold < 0.0 ||
+                gold * static_cast<double>(GOLD) > static_cast<double>(MAX_MONEY_AMOUNT))
+            {
+                handler->PSendSysMessage("'{}' is not an amount of gold. Use a number of gold, or off.", value);
+                return false;
+            }
+            keep.enabled = true;
+            keep.copper = static_cast<uint32>(std::llround(gold * static_cast<double>(GOLD)));
+        }
+
+        bool const changed = SetGoldKeep(guid.GetCounter(), keep);
+        std::string charName;
+        sCharacterCache->GetCharacterNameByGuid(guid, charName);
+        if (!keep.enabled)
+            handler->PSendSysMessage("{}: gold is not adjusted at the guild bank{}.", charName, changed ? "" : " (unchanged)");
+        else
+            handler->PSendSysMessage("{} keeps {} when you open the guild bank{}.", charName, FormatGold(keep.copper),
+                                     changed ? "" : " (unchanged)");
         return true;
     }
 

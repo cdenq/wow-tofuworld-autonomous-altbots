@@ -48,7 +48,7 @@ with stock AzerothCore without the Playerbots fork and `mod-playerbots`.
 - Rejects random-bot and add-class accounts to avoid lifecycle conflicts.
 - Handles an in-flight login when an administrator disables a character.
 - GM and console commands for starting, stopping, listing, inspecting, and reloading selections.
-- Multibox (`AutonomousAltBots.Multibox.*`): a real player's own altbots (characters on his own account) in his group complete and are rewarded for each quest he turns in that is in their own log (taking and equipping their best reward), copy his abandons, train when he opens a trainer, sell (never kept items or profession tools), repair, and restock ammo and reagents when he opens a vendor, and deposit their unbound goods when he opens the guild bank. With `Multibox.Gear = 1` they also wear upgrades the moment they loot, win, or are rewarded them, and never wear unbound bind on equip or bind on use gear.
+- Multibox (`AutonomousAltBots.Multibox.*`): a real player's own altbots (characters on his own account) in his group complete and are rewarded for each quest he turns in that is in their own log (taking and equipping their best reward), copy his abandons, train when he opens a trainer, sell (never kept items or profession tools), repair, and restock ammo and reagents when he opens a vendor, and deposit their unbound goods when he opens the guild bank. With `Multibox.Gear = 1` they also wear upgrades the moment they loot, win, or are rewarded them, and never wear unbound bind on equip or bind on use gear. With `Multibox.GuildBankGold = 1` each bot also deposits or withdraws gold at the guild bank to its own keep amount (`.autoalt goldkeep <character> <gold|off>`, which the Tofu Worldview TofuSetup addon fills from each character's Jamba setting).
 
 ## Existing related functionality
 
@@ -119,6 +119,7 @@ Commands require AzerothCore's GM command permission.
 | `.autoalt disable <character>` | Alias for `stop`. |
 | `.autoalt status <character>` | Show desired and current online state. |
 | `.autoalt list` | List every enabled autonomous alt. |
+| `.autoalt goldkeep <character> <gold\|off>` | Gold the character keeps when it is a multibox bot and its owner opens the guild bank (`Multibox.GuildBankGold`); `off` leaves its gold alone. |
 | `.autoalt reload` | Reload selections from `character_settings` and parties from `tofu_autoalt_party`. Characters no longer selected log out. |
 | `.autoalt party create <party>` | Create a party (1 to 32 letters, digits, `-`, or `_`). Any player; the creator owns it. |
 | `.autoalt party add <party> <character>` | Add an enrolled alt. Same permission as `start`; at most 5 members. |

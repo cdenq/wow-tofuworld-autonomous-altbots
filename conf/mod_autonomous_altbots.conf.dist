@@ -175,7 +175,7 @@ AutonomousAltBots.Hub.Escape.QuestTarget = 1
 #   GuildBank     - when he opens the guild bank, bots in his guild deposit every unbound item of white quality or
 #                   better (gear, cloth, ore, cooking ingredients, ...), keeping ammo, class reagents, profession tools,
 #                   quest items, consumables they can use (potions, food, drink, elixirs, flasks, scrolls), and gear
-#                   they would equip; no gold
+#                   they would equip; gold only with GuildBankGold
 #   GuildBankTabs - guild bank tabs to deposit into, tried in order (1 = first tab)
 #   ConsumableKeep - usable consumables (potions, food, drink, elixirs, flasks, scrolls) kept per item; the rest is
 #                   sold at a vendor he opens or deposited at the guild bank (0 = keep all)
@@ -184,6 +184,12 @@ AutonomousAltBots.Hub.Escape.QuestTarget = 1
 #                   turn-ins (any armor type they can wear, no 10% margin); and they never wear bind on equip or bind
 #                   on use gear that is not yet bound (it stays in the bags for the guild bank). Soulbound gear and
 #                   gear with no binding (most white and gray gear) is worn.
+#   GuildBankGold - 1 = after its deposit, each bot that has a gold keep amount moves its gold to that amount, as
+#                   Jamba-Trade does for a game client: gold above it is deposited, and below it the difference is
+#                   withdrawn (as far as the bank's balance and the bot's rank's daily gold limit allow). Amounts are
+#                   set per character with .autoalt goldkeep <character> <gold|off>; the TofuSetup addon sends every
+#                   character's Jamba "Adjust Toon Money While Visiting The Guild Bank" setting at each login. A
+#                   character with no amount, or off, keeps its gold.
 # Bots whisper him when they lack gold, bag space, quest log room, or guild bank room or rights.
 AutonomousAltBots.Multibox.Enable = 0
 AutonomousAltBots.Multibox.Quests = 1
@@ -195,6 +201,7 @@ AutonomousAltBots.Multibox.GuildBank = 1
 AutonomousAltBots.Multibox.GuildBankTabs = "1,2"
 AutonomousAltBots.Multibox.ConsumableKeep = 20
 AutonomousAltBots.Multibox.Gear = 0
+AutonomousAltBots.Multibox.GuildBankGold = 0
 
 # Extra detail in the worldserver log.
 AutonomousAltBots.VerboseLogging = 0

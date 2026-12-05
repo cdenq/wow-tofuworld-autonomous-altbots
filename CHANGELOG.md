@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.19] - 2026-12-05 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- `AutonomousAltBots.Multibox.GuildBankGold` (dist 0): when the main opens the guild bank, after its item deposit each multibox alt with a gold keep amount deposits the gold above it, or withdraws the difference when below it (capped by the bank's balance; the core refuses more than the rank's daily gold limit), as Jamba-Trade's "Adjust Toon Money While Visiting The Guild Bank" does for a game client. Through `Guild::HandleMemberDepositMoney` and `HandleMemberWithdrawMoney` on the alt's session, so the guild bank log and the open window update. Bots whisper when the bank is full, empty, or the rank limit is too low.
+- `.autoalt goldkeep <character> <gold|off>` (SEC_PLAYER, own account; GMs and console any): stores the amount in table `tofu_autoalt_gold_keep` (module SQL `mod_autonomous_altbots_gold_keep.sql`), cleaned with the character. The Tofu Worldview TofuSetup addon sends each character's Jamba setting with it at every login.
+
+### Fixed
+
+- `MODULE_VERSION` in the startup log line matches `VERSION` again (it still said tofu.17 in tofu.18).
+
 ## [1.0.1-tofu.18] - 2026-12-05 (Tofu Worldview fork, branch tofu)
 
 ### Added
