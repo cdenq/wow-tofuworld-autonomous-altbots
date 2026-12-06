@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.20] - 2026-12-06 (Tofu Worldview fork, branch tofu)
+
+### Fixed
+
+- A selfbot (a game client with `.playerbots bot self`) on an enrolled character is treated as the player, not as an autonomous alt: it is no longer configured, logged out by the logout loop, or turned off on a Hardcore death, and `.autoalt start` refuses it as logged in.
+- Leaving the hub and rescuing an alt stranded in a dungeon keep the saved return point until the teleport to it is under way; a failed teleport no longer loses it. A return point outside the open world is still dropped.
+- A queued party whose leader is gone leaves the Dungeon Finder queue (defensive; the core's LFG scripts normally do this on the leader's logout or removal).
+
 ## [1.0.1-tofu.19] - 2026-12-05 (Tofu Worldview fork, branch tofu)
 
 ### Added

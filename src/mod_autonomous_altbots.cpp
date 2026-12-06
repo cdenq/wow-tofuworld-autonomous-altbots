@@ -102,7 +102,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.19";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.20";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 STOP_WATCH_DURATION_MS = 30000;
 
@@ -1518,10 +1518,13 @@ bool LeaveHub(Player* bot, char const* why)
 
     if (auto const itr = g_ReturnPoints.find(guid); itr != g_ReturnPoints.end())
     {
+        // The point is dropped only once the teleport is under way, or when it is not in the open world.
         ReturnPoint const back = itr->second;
-        ClearReturnPoint(guid);
-        if (IsOpenWorldMap(back.mapId) && bot->TeleportTo(back.mapId, back.x, back.y, back.z, back.o))
+        if (!IsOpenWorldMap(back.mapId))
+            ClearReturnPoint(guid);
+        else if (bot->TeleportTo(back.mapId, back.x, back.y, back.z, back.o))
         {
+            ClearReturnPoint(guid);
             LOG_INFO("module", "mod-autonomous-altbots: {} {}; left the hub (return point)", bot->GetName(), why);
             return true;
         }
@@ -2034,9 +2037,9 @@ void RescueStranded(Player* bot)
         if (g_Config.hubEscapeEnable && itr != g_ReturnPoints.end())
         {
             ReturnPoint const back = itr->second;
-            ClearReturnPoint(guid);
             if (bot->TeleportTo(back.mapId, back.x, back.y, back.z, back.o))
             {
+                ClearReturnPoint(guid);  // only once the teleport is under way
                 LOG_INFO("module", "mod-autonomous-altbots: {} was left in a dungeon; went to its return point",
                          bot->GetName());
                 return;
