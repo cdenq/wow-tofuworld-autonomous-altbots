@@ -1861,6 +1861,10 @@ void ProcessPartyRuns(bool active)
                 Group* group = leader ? leader->GetGroup() : nullptr;
                 if (!leader || !group)
                 {
+                    // The core's LFG scripts take the group out of the queue on the leader's logout or removal; this
+                    // covers any path they miss.
+                    if (!run.groupGuid.IsEmpty() && sLFGMgr->GetState(run.groupGuid) != lfg::LFG_STATE_NONE)
+                        sLFGMgr->LeaveLfg(run.groupGuid);
                     ClearRunFlags(party.members, run.leader);
                     for (ObjectGuid::LowType member : party.members)
                         ClearReturnPoint(member);
