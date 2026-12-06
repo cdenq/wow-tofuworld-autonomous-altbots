@@ -531,9 +531,10 @@ Player* FindConnectedCharacter(ObjectGuid guid)
     return ObjectAccessor::FindConnectedPlayer(guid);
 }
 
+// A bot session of the character. A selfbot (a game client with a PlayerbotAI, `.playerbots bot self`) is the player.
 bool IsPlayerbot(Player* player)
 {
-    return player && GET_PLAYERBOT_AI(player) != nullptr;
+    return player && GET_PLAYERBOT_AI(player) != nullptr && !IsSelfBot(player);
 }
 
 // Action bars (KeepActionBars). A bot has no game client, so when it learns a new rank the core's "superseded spell"
