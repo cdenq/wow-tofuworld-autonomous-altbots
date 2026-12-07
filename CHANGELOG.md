@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.21] - 2026-12-07 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- Multibox guild bank (items and `Multibox.GuildBankGold`): every playerbot in the main's group whose master he is now deposits, on any account. Before, only bots on the main's own account did, so bots added with `.playerbots bot add` from other accounts were skipped for items and gold alike. Quest turn-ins, training, vendor visits, and gear still take only the main's own account's bots.
+
 ## [1.0.1-tofu.20] - 2026-12-06 (Tofu Worldview fork, branch tofu)
 
 ### Fixed
