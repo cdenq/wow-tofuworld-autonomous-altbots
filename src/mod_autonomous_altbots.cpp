@@ -83,6 +83,7 @@
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
 #include "DBCStores.h"
+#include "ObjectMgr.h"
 
 #include <algorithm>
 #include <cctype>
@@ -102,7 +103,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.22";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.23";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 STOP_WATCH_DURATION_MS = 30000;
 
@@ -2127,6 +2128,54 @@ struct GoldKeep
 std::mutex g_GoldKeepMutex;
 std::unordered_map<ObjectGuid::LowType, GoldKeep> g_GoldKeeps;
 
+// Items the guild bank deposit never takes (and the vendor visit never sells), built once at startup and read-only after:
+// profession tools a spell names directly (SpellInfo::Totem, for example Jeweler's Kit 20815 and Simple Grinder 20824,
+// which have no TotemCategory), and Trade Goods that some vendor sells for gold with unlimited stock (parchment, vials,
+// thread, flux, dyes).
+std::unordered_set<uint32> g_SpellToolItems;
+std::unordered_set<uint32> g_VendorTradeGoods;
+
+void BuildDepositExclusions()
+{
+    g_SpellToolItems.clear();
+    g_VendorTradeGoods.clear();
+
+    for (uint32 spellId = 0; spellId < sSpellMgr->GetSpellInfoStoreSize(); ++spellId)
+        if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId))
+            for (uint32 tool : spellInfo->Totem)
+                if (tool)
+                    g_SpellToolItems.insert(tool);
+
+    for (auto const& [entry, creatureTemplate] : *sObjectMgr->GetCreatureTemplates())
+    {
+        if (!(creatureTemplate.npcflag & UNIT_NPC_FLAG_VENDOR))
+            continue;
+        VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(entry);
+        if (!items)
+            continue;
+        for (VendorItem const* vendorItem : items->m_items)
+        {
+            if (!vendorItem || vendorItem->maxcount != 0 || vendorItem->ExtendedCost != 0)
+                continue;
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(vendorItem->item);
+            if (proto && proto->Class == ITEM_CLASS_TRADE_GOODS)
+                g_VendorTradeGoods.insert(vendorItem->item);
+        }
+    }
+
+    LOG_INFO("module", "mod-autonomous-altbots: guild bank keeps {} spell tool item(s) and {} vendor trade good(s)",
+             g_SpellToolItems.size(), g_VendorTradeGoods.size());
+}
+
+// A profession tool: a totem category (Mining Pick, Blacksmith Hammer, inking sets), a fishing pole, or an item a spell
+// requires by ID.
+bool IsProfessionTool(ItemTemplate const* proto)
+{
+    return proto->TotemCategory ||
+           (proto->Class == ITEM_CLASS_WEAPON && proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE) ||
+           g_SpellToolItems.contains(proto->ItemId);
+}
+
 void LoadGoldKeeps()
 {
     std::lock_guard lock(g_GoldKeepMutex);
@@ -2609,11 +2658,10 @@ void MultiboxVendor(Player* main, Creature* npc)
         for (Item* item : BagItems(alt))
         {
             ItemTemplate const* proto = item->GetTemplate();
-            // Kept items and profession tools (totem category, or the fishing pole weapon subclass) are never sold.
+            // Kept items and profession tools (IsProfessionTool) are never sold.
             if (TofuAutonomousAlt::IsKeptItem(proto->ItemId))
                 continue;
-            if (proto->TotemCategory ||
-                (proto->Class == ITEM_CLASS_WEAPON && proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE))
+            if (IsProfessionTool(proto))
                 continue;
             if (!proto->SellPrice || proto->Class == ITEM_CLASS_QUEST)
                 continue;
@@ -2799,8 +2847,8 @@ void MultiboxGuildBank(Player* main)
 
             if (proto->Quality < ITEM_QUALITY_NORMAL || item->IsSoulBound() || item->IsBoundAccountWide() ||
                 proto->Class == ITEM_CLASS_QUEST || proto->Class == ITEM_CLASS_PROJECTILE || proto->Duration ||
-                proto->TotemCategory || item->IsConjuredConsumable() || item->IsRefundable() ||
-                reagents.contains(proto->ItemId))
+                IsProfessionTool(proto) || g_VendorTradeGoods.contains(proto->ItemId) ||
+                item->IsConjuredConsumable() || item->IsRefundable() || reagents.contains(proto->ItemId))
                 continue;
             ItemUsage const usage = UsageFor(alt, proto->ItemId);
             if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE)
@@ -2980,6 +3028,7 @@ public:
         LoadParties();
         LoadReturnPoints();
         LoadGoldKeeps();
+        BuildDepositExclusions();
         if (g_Config.hubEscapeEnable && g_Config.hubEscapeQuestTarget)
             BuildQuestNpcIndex();
         g_StartupElapsed = 0;

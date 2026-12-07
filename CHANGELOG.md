@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.23] - 2026-12-07 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- The multibox guild bank deposit keeps profession tools a spell requires by item (`SpellInfo::Totem`, such as Jeweler's Kit 20815 and Simple Grinder 20824, which have no TotemCategory), fishing poles, and Trade Goods (class 7) that some vendor sells for gold with unlimited stock (parchment, vials, thread, flux, dyes). Both sets are built at startup (log `guild bank keeps <n> spell tool item(s) and <m> vendor trade good(s)`). The vendor visit uses the same tool test (`IsProfessionTool`).
+
 ## [1.0.1-tofu.22] - 2026-12-07 (Tofu Worldview fork, branch tofu)
 
 ### Changed
