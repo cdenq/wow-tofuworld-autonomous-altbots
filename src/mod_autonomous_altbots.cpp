@@ -102,7 +102,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.21";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.22";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 STOP_WATCH_DURATION_MS = 30000;
 
@@ -2186,9 +2186,9 @@ bool IsMultiboxMain(Player* player)
            !TofuAutonomousAlt::IsActive(player);
 }
 
-// The main's grouped altbots (master = main). ownAccountOnly: only characters on the main's own account (quests,
-// training, vendor, gear); the guild bank takes every bot in his group whose master he is, on any account.
-std::vector<Player*> MultiboxAltsOf(Player* main, bool ownAccountOnly = true)
+// The main's grouped altbots: every playerbot in his party or raid whose master he is, on any account (his own, or a
+// character added with .playerbots bot add from another account), that IsMultiboxAlt accepts (not a random bot).
+std::vector<Player*> MultiboxAltsOf(Player* main)
 {
     std::vector<Player*> alts;
     Group* group = main->GetGroup();
@@ -2198,12 +2198,7 @@ std::vector<Player*> MultiboxAltsOf(Player* main, bool ownAccountOnly = true)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == main || !member->IsInWorld() || !IsPlayerbot(member))
-            continue;
-
-        if (!member->GetSession() || !main->GetSession())
-            continue;
-        if (ownAccountOnly && member->GetSession()->GetAccountId() != main->GetSession()->GetAccountId())
+        if (!member || member == main || !member->IsInWorld() || !IsPlayerbot(member) || !member->GetSession())
             continue;
 
         PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
@@ -2770,7 +2765,7 @@ void MultiboxGuildBank(Player* main)
     if (!guild || g_Config.multiboxGuildBankTabs.empty())
         return;
 
-    for (Player* alt : MultiboxAltsOf(main, false))
+    for (Player* alt : MultiboxAltsOf(main))
     {
         PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
         if (alt->GetGuildId() != main->GetGuildId())

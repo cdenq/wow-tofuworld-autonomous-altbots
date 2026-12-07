@@ -159,9 +159,9 @@ AutonomousAltBots.Hub.Escape.Enable = 0
 AutonomousAltBots.Hub.Escape.IdleSeconds = 60
 AutonomousAltBots.Hub.Escape.QuestTarget = 1
 
-# Multibox: a real player's own altbots (enrolled or not), in his group, follow his turn-ins. Bots get his quests by
-# sharing (for example Jamba's auto-share; the playerbots fork accepts shares and gives the starter item of an
-# item-started quest). When he is rewarded for a quest, each bot that has it in its log is completed and rewarded at
+# Multibox: a real player's altbots in his party or raid (every playerbot whose master he is, on any account, enrolled or
+# not; never random bots) follow his turn-ins. Bots get his quests by sharing (for example Jamba's auto-share; the
+# playerbots fork accepts shares and gives the starter item of an item-started quest). When he is rewarded for a quest, each bot that has it in its log is completed and rewarded at
 # once, with no looting or travel, takes the biggest upgrade for itself (else the choice that sells for most), equips an
 # upgrade, and whispers what it turned in and took. Quests he abandons are abandoned. Never buys gear.
 #   Quests        - turn-ins and abandons
@@ -172,9 +172,8 @@ AutonomousAltBots.Hub.Escape.QuestTarget = 1
 #                   reagents
 #   AmmoTarget    - hunters top up to this many of the best ammo the vendor sells
 #   ReagentTarget - top up each class reagent to this many (capped at one stack)
-#   GuildBank     - when he opens the guild bank, every bot in his group whose master he is (on any account, not only
-#                   his own) and in his guild deposits every unbound item of white quality or
-#                   better (gear, cloth, ore, cooking ingredients, ...), keeping ammo, class reagents, profession tools,
+#   GuildBank     - when he opens the guild bank, every one of these bots that is in his guild deposits every unbound
+#                   item of white quality or better (gear, cloth, ore, cooking ingredients, ...), keeping ammo, class reagents, profession tools,
 #                   quest items, consumables they can use (potions, food, drink, elixirs, flasks, scrolls), and gear
 #                   they would equip; gold only with GuildBankGold
 #   GuildBankTabs - guild bank tabs to deposit into, tried in order (1 = first tab)

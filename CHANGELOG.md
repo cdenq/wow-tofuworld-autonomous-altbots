@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.22] - 2026-12-07 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- Multibox quest turn-ins, quest abandons, trainer visits, vendor visits, and `Multibox.Gear` equipping on receipt now take every playerbot in the main's party or raid whose master he is, on any account, as the guild bank has since tofu.21. Before, only bots on the main's own account did, so bots added with `.playerbots bot add` from other accounts kept quests he abandoned and were skipped at turn-ins, trainers, vendors, and on receipt of an upgrade. `MultiboxAltsOf` no longer has an own-account mode.
+
 ## [1.0.1-tofu.21] - 2026-12-07 (Tofu Worldview fork, branch tofu)
 
 ### Changed
