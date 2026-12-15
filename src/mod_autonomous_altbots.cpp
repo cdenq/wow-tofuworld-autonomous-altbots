@@ -46,6 +46,7 @@
 #include "AccountMgr.h"
 #include "EquipAction.h"
 #include "Timer.h"
+#include "GameGraveyard.h"
 #include "GameObject.h"
 #include "GuildMgr.h"
 #include "Guild.h"
@@ -103,8 +104,10 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.23";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.24";
 constexpr uint32 SETTING_ENABLED = 0;
+constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
+constexpr uint32 ROLE_GANK = 1;
 constexpr uint32 STOP_WATCH_DURATION_MS = 30000;
 
 struct AutonomousAltConfig
@@ -168,6 +171,13 @@ struct AutonomousAltConfig
     uint32 multiboxConsumableKeep = 20;                   // usable consumables kept per item; 0 = no limit
     bool multiboxGear = false;  // equip upgrades from loot, rolls, and every quest reward at once; never unbound BoE
     bool multiboxGuildBankGold = false;  // at the guild bank, deposit or withdraw gold to each bot's keep amount
+
+    // Gankers: autonomous alts with the gank role hunt PvP-flagged enemy players (the rule is in the playerbots fork).
+    bool gankEnable = false;
+    uint32 gankZoneMs = 15 * MINUTE * IN_MILLISECONDS;  // a hunt moves to a new ground after this long
+    uint32 gankIdleMs = 3 * MINUTE * IN_MILLISECONDS;   // or after this long with no victim in range
+    uint32 gankMaxDeaths = 3;                           // or after this many deaths
+    uint32 gankScanMs = 60 * IN_MILLISECONDS;           // with no victim anywhere: quest, and look again after this
 };
 
 // Party activity, kept in memory (world thread).
@@ -257,6 +267,28 @@ std::unordered_set<ObjectGuid::LowType> g_HubStayLogged; // "stays at the hub" l
 // Hardcore alts that died since the last update (filled from map threads, handled on the world thread).
 std::mutex g_PendingDeathsMutex;
 std::unordered_set<ObjectGuid::LowType> g_PendingHardcoreDeaths;
+
+// Gankers (world thread): characters with the gank role (character_settings index 1), and each one's current hunt.
+struct GankHunt
+{
+    bool hunting = false;
+    uint32 since = 0;          // getMSTime() the hunt began
+    uint32 lastVictimAt = 0;   // last check with a victim in range
+    uint32 deaths = 0;
+    uint32 kills = 0;
+    bool waiting = false;      // no victim anywhere at the last search: quest until gankScanMs has passed
+    uint32 waitSince = 0;
+    uint32 mapId = 0;
+    std::string ground;        // zone name, for status and the log
+};
+
+std::unordered_set<ObjectGuid::LowType> g_Gankers;
+std::unordered_map<ObjectGuid::LowType, GankHunt> g_GankHunts;
+
+// Ganker deaths and kills (filled from map threads, counted on the world thread).
+std::mutex g_GankEventMutex;
+std::unordered_map<ObjectGuid::LowType, uint32> g_PendingGankDeaths;
+std::unordered_map<ObjectGuid::LowType, uint32> g_PendingGankKills;
 
 bool PlayerSettingsEnabled()
 {
@@ -400,6 +432,26 @@ void LoadConfig()
     settings.multiboxTraining = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Training", true);
     TofuAutonomousAlt::SetSettings(settings);
 
+    g_Config.gankEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Gank.Enable", false);
+    g_Config.gankZoneMs =
+        sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.ZoneMinutes", 15) * MINUTE * IN_MILLISECONDS;
+    g_Config.gankIdleMs =
+        sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.IdleMinutes", 3) * MINUTE * IN_MILLISECONDS;
+    g_Config.gankMaxDeaths = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.MaxDeaths", 3);
+    g_Config.gankScanMs = std::max<uint32>(
+        IN_MILLISECONDS, sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.ScanSeconds", 60) * IN_MILLISECONDS);
+
+    TofuAutonomousAlt::GankSettings gank;
+    gank.enable = g_Config.gankEnable;
+    gank.maxLevelsBelow = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.MaxLevelsBelow", 15);
+    gank.hardcoreMaxLevelsAbove = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.Hardcore.MaxLevelsAbove", 3);
+    gank.hardcoreMaxLevelsBelow = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.Hardcore.MaxLevelsBelow", 2);
+    gank.victimCooldownMs =
+        sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.VictimCooldownMinutes", 10) * MINUTE * IN_MILLISECONDS;
+    gank.huntRange = sConfigMgr->GetOption<float>("AutonomousAltBots.Gank.HuntRange", 300.0f);
+    gank.fleeHealthPct = sConfigMgr->GetOption<float>("AutonomousAltBots.Gank.FleeHealthPct", 30.0f);
+    TofuAutonomousAlt::SetGankSettings(gank);
+
     // Items no bot ever sells, destroys, or deposits (default: the Pocket Portal).
     std::vector<uint32> keptItems;
     std::string const keepList = sConfigMgr->GetOption<std::string>("AutonomousAltBots.KeepItems", "900000");
@@ -412,6 +464,8 @@ void LoadConfig()
 void LoadDesiredBots()
 {
     g_DesiredBots.clear();
+    std::unordered_set<ObjectGuid::LowType> const previousGankers = g_Gankers;
+    g_Gankers.clear();
 
     if (!PlayerSettingsEnabled())
     {
@@ -433,11 +487,22 @@ void LoadDesiredBots()
             PlayerSettingVector settings = PlayerSettingsStore::ParseSettingsData(fields[1].Get<std::string>());
             if (settings.size() > SETTING_ENABLED && settings[SETTING_ENABLED].IsEnabled())
                 g_DesiredBots.insert(guid);
+            if (settings.size() > SETTING_ROLE && settings[SETTING_ROLE].value == ROLE_GANK)
+                g_Gankers.insert(guid);
         } while (result->NextRow());
     }
 
     TofuAutonomousAlt::ReplaceAll(std::vector<ObjectGuid::LowType>(g_DesiredBots.begin(), g_DesiredBots.end()));
-    LOG_INFO("module", "mod-autonomous-altbots: loaded {} persistent character selection(s)", g_DesiredBots.size());
+    for (ObjectGuid::LowType guid : previousGankers)
+        if (!g_Gankers.contains(guid))
+        {
+            TofuAutonomousAlt::SetGanker(guid, false);
+            g_GankHunts.erase(guid);
+        }
+    for (ObjectGuid::LowType guid : g_Gankers)
+        TofuAutonomousAlt::SetGanker(guid, true);
+    LOG_INFO("module", "mod-autonomous-altbots: loaded {} persistent character selection(s), {} ganker(s)",
+             g_DesiredBots.size(), g_Gankers.size());
 }
 
 // Parties: memory mirrors the two tables; the playerbots registry gets membership and roster sizes.
@@ -1072,6 +1137,33 @@ void ApplyFollowerStrategies(Player* bot, PlayerbotAI* botAI, ObjectGuid::LowTyp
         TofuAutonomousAlt::LearnClassTrainerSpells(bot);
 }
 
+// A ganker on a hunt: no questing, grinding, wandering, following, or stock "pvp" (it attacks only the victims the
+// gank rule allows); "tofu gank" hunts out of combat and flees in combat.
+void ApplyHuntStrategies(PlayerbotAI* botAI)
+{
+    for (char const* strategy : { "quest", "grind", "new rpg", "pvp", "follow", "stay", "tofu party" })
+        if (botAI->HasStrategy(strategy, BOT_STATE_NON_COMBAT))
+            botAI->ChangeStrategy(std::string("-") + strategy, BOT_STATE_NON_COMBAT);
+
+    for (BotState state : { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT })
+        if (!botAI->HasStrategy("tofu gank", state))
+            botAI->ChangeStrategy("+tofu gank", state);
+
+    botAI->AllowActivity(ALL_ACTIVITY, true);
+}
+
+void RemoveGankStrategy(PlayerbotAI* botAI)
+{
+    for (BotState state : { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT })
+        if (botAI->HasStrategy("tofu gank", state))
+            botAI->ChangeStrategy("-tofu gank", state);
+}
+
+bool IsGankerRole(ObjectGuid::LowType guid)
+{
+    return g_Config.gankEnable && g_Gankers.contains(guid);
+}
+
 void ApplyAutonomousStrategies(Player* bot, ChallengeState const& challenge)
 {
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
@@ -1082,11 +1174,27 @@ void ApplyAutonomousStrategies(Player* bot, ChallengeState const& challenge)
     ApplySelfCrafted(bot, botAI, challenge.selfCrafted);
     bool const questOnly = challenge.questOnly;
 
+    ObjectGuid::LowType const self = bot->GetGUID().GetCounter();
+
     // Grouped with a real player: that player is in charge (follow, commands, trade). Hands off.
     if (GroupedWithRealPlayer(bot))
+    {
+        RemoveGankStrategy(botAI);
         return;
+    }
 
-    ObjectGuid::LowType const self = bot->GetGUID().GetCounter();
+    auto const hunt = g_GankHunts.find(self);
+    if (IsGankerRole(self) && hunt != g_GankHunts.end() && hunt->second.hunting)
+    {
+        if (bot->GetGroup())
+            bot->RemoveFromGroup();
+        if (botAI->GetMaster())
+            botAI->SetMaster(nullptr);
+        ApplyHuntStrategies(botAI);
+        return;
+    }
+
+    RemoveGankStrategy(botAI);
 
     if (TofuAutonomousAlt::IsHubVisitActive(self))
     {
@@ -1141,6 +1249,10 @@ void ApplyAutonomousStrategies(Player* bot, ChallengeState const& challenge)
 
     if (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
         botAI->ChangeStrategy("-stay", BOT_STATE_NON_COMBAT);
+
+    // A ganker between hunts quests like any alt, but never attacks players through the stock rule.
+    if (IsGankerRole(self) && botAI->HasStrategy("pvp", BOT_STATE_NON_COMBAT))
+        botAI->ChangeStrategy("-pvp", BOT_STATE_NON_COMBAT);
 
     botAI->AllowActivity(ALL_ACTIVITY, true);
 
@@ -1256,6 +1368,19 @@ void SendStatus(ChatHandler* handler, ObjectGuid guid)
         desired ? "on" : "off",
         state,
         connected ? connected->GetLevel() : sCharacterCache->GetCharacterLevelByGuid(guid));
+
+    if (g_Gankers.contains(guid.GetCounter()))
+    {
+        auto const hunt = g_GankHunts.find(guid.GetCounter());
+        if (!g_Config.gankEnable)
+            handler->SendSysMessage("  Role: ganker (gankers are off: AutonomousAltBots.Gank.Enable = 0).");
+        else if (hunt != g_GankHunts.end() && hunt->second.hunting)
+            handler->PSendSysMessage("  Role: ganker, hunting in {} for {} min ({} kill(s), {} death(s)).",
+                                     hunt->second.ground, getMSTimeDiff(hunt->second.since, getMSTime()) / MINUTE /
+                                     IN_MILLISECONDS, hunt->second.kills, hunt->second.deaths);
+        else
+            handler->SendSysMessage("  Role: ganker, questing until it finds targets.");
+    }
 
     if (connected && IsPlayerbot(connected))
     {
@@ -2015,6 +2140,189 @@ void ProcessSoloHubs(bool active)
 // An alt that logged in at the hub or inside a dungeon with nothing to do there (a trip or run cut short by a logout),
 // or that has stood idle at the hub (its homebind may be the hub), goes back to its quests (Hub.Escape.Enable) or,
 // with that off, home.
+// ---- Gankers ----
+
+std::string ZoneName(uint32 zoneId)
+{
+    AreaTableEntry const* area = sAreaTableStore.LookupEntry(zoneId);
+    if (!area)
+        return "zone " + std::to_string(zoneId);
+    char const* name = area->area_name[sWorld->GetDefaultDbcLocale()];
+    return name && *name ? name : "zone " + std::to_string(zoneId);
+}
+
+void EndHunt(Player* bot, GankHunt& hunt, char const* why)
+{
+    if (hunt.hunting && bot)
+        LOG_INFO("module", "mod-autonomous-altbots: ganker {} left {} ({} kill(s), {} death(s)): {}", bot->GetName(),
+                 hunt.ground, hunt.kills, hunt.deaths, why);
+
+    ObjectGuid::LowType const guid = bot ? bot->GetGUID().GetCounter() : 0;
+    hunt = GankHunt();
+    if (guid)
+        TofuAutonomousAlt::SetHunting(guid, false);
+}
+
+// Picks a hunting ground: the open-world map with the most victims this ganker may attack, and the graveyard
+// (friendly or neutral to the ganker) nearest one of them there, real players before bots. False when no victim
+// exists anywhere.
+bool StartHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, uint32 now)
+{
+    std::unordered_map<uint32, uint32> perMap;
+    for (Player* candidate : world)
+        if (TofuAutonomousAlt::IsGankVictim(bot, candidate, false))
+            ++perMap[candidate->GetMapId()];
+
+    if (perMap.empty())
+        return false;
+
+    uint32 mapId = 0;
+    uint32 most = 0;
+    for (auto const& [id, count] : perMap)
+        if (count > most)
+        {
+            mapId = id;
+            most = count;
+        }
+
+    Player* target = nullptr;
+    for (Player* candidate : world)
+    {
+        if (candidate->GetMapId() != mapId || !TofuAutonomousAlt::IsGankVictim(bot, candidate, false))
+            continue;
+        bool const client = IsRealPlayer(candidate) || IsSelfBot(candidate);
+        if (!target || (client && !(IsRealPlayer(target) || IsSelfBot(target))))
+            target = candidate;
+    }
+
+    if (!target)
+        return false;
+
+    float const huntRange = TofuAutonomousAlt::GetGankSettings().huntRange;
+    bool const alreadyThere = bot->GetMapId() == mapId && bot->IsWithinDist(target, huntRange);
+    if (!alreadyThere)
+    {
+        GraveyardStruct const* grave = sGraveyard->GetClosestGraveyard(
+            mapId, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), bot->GetTeamId(),
+            target->GetAreaId(), target->GetZoneId(), bot->getClass() == CLASS_DEATH_KNIGHT);
+        if (!grave || grave->Map != mapId)
+            return false;
+
+        if (!bot->TeleportTo(grave->Map, grave->x, grave->y, grave->z, bot->GetOrientation()))
+            return false;
+    }
+
+    hunt = GankHunt();
+    hunt.hunting = true;
+    hunt.since = now;
+    hunt.lastVictimAt = now;
+    hunt.mapId = mapId;
+    hunt.ground = ZoneName(target->GetZoneId());
+    TofuAutonomousAlt::SetHunting(bot->GetGUID().GetCounter(), true);
+    LOG_INFO("module", "mod-autonomous-altbots: ganker {} hunts in {} ({} target(s) on that map)", bot->GetName(),
+             hunt.ground, most);
+    return true;
+}
+
+// Every check, before the strategies are applied: the Hardcore list for the victim rule, then each ganker's hunt.
+void ProcessGankers(bool active)
+{
+    uint32 const now = getMSTime();
+
+    std::unordered_map<ObjectGuid::LowType, uint32> deaths;
+    std::unordered_map<ObjectGuid::LowType, uint32> kills;
+    {
+        std::lock_guard lock(g_GankEventMutex);
+        deaths.swap(g_PendingGankDeaths);
+        kills.swap(g_PendingGankKills);
+    }
+
+    if (!active || !g_Config.gankEnable || g_Gankers.empty())
+    {
+        for (auto& [guid, hunt] : g_GankHunts)
+            if (hunt.hunting)
+                TofuAutonomousAlt::SetHunting(guid, false);
+        g_GankHunts.clear();
+        TofuAutonomousAlt::ReplaceHardcorePlayers({});
+        return;
+    }
+
+    // Random and addclass bots never take a challenge, so they are skipped (reading their settings would also give
+    // each of them a mod-challenge-modes row at its next save).
+    std::vector<Player*> world;
+    std::vector<ObjectGuid::LowType> hardcore;
+    for (auto const& [accountId, session] : sWorldSessionMgr->GetAllSessions())
+    {
+        Player* player = session ? session->GetPlayer() : nullptr;
+        if (!player || !player->IsInWorld())
+            continue;
+        world.push_back(player);
+        if (sRandomPlayerbotMgr.IsRandomBot(player) || sRandomPlayerbotMgr.IsAddclassBot(player))
+            continue;
+        if (GetChallengeState(player).hardcore)
+            hardcore.push_back(player->GetGUID().GetCounter());
+    }
+    TofuAutonomousAlt::ReplaceHardcorePlayers(hardcore);
+
+    for (ObjectGuid::LowType guid : g_Gankers)
+    {
+        Player* bot = FindConnectedCharacter(ObjectGuid::Create<HighGuid::Player>(guid));
+        if (!bot || !IsPlayerbot(bot) || !g_DesiredBots.contains(guid))
+        {
+            g_GankHunts.erase(guid);
+            TofuAutonomousAlt::SetHunting(guid, false);
+            continue;
+        }
+
+        GankHunt& hunt = g_GankHunts[guid];
+        if (auto itr = deaths.find(guid); itr != deaths.end() && hunt.hunting)
+            hunt.deaths += itr->second;
+        if (auto itr = kills.find(guid); itr != kills.end() && hunt.hunting)
+            hunt.kills += itr->second;
+
+        if (GroupedWithRealPlayer(bot) || TofuAutonomousAlt::IsHubVisitActive(guid) || FindPartyOf(guid) ||
+            GetChallengeState(bot).hardcore)
+        {
+            if (hunt.hunting)
+                EndHunt(bot, hunt, "busy");
+            continue;
+        }
+
+        if (hunt.hunting)
+        {
+            for (Player* candidate : world)
+                if (TofuAutonomousAlt::IsGankVictim(bot, candidate, true))
+                {
+                    hunt.lastVictimAt = now;
+                    break;
+                }
+
+            if (bot->GetMapId() != hunt.mapId && !bot->IsBeingTeleported())
+                EndHunt(bot, hunt, "left the map");
+            else if (hunt.deaths >= g_Config.gankMaxDeaths)
+                EndHunt(bot, hunt, "died too often");
+            else if (getMSTimeDiff(hunt.since, now) >= g_Config.gankZoneMs)
+                EndHunt(bot, hunt, "time to move on");
+            else if (getMSTimeDiff(hunt.lastVictimAt, now) >= g_Config.gankIdleMs)
+                EndHunt(bot, hunt, "no targets left");
+            else
+                continue;
+        }
+
+        if (hunt.waiting && getMSTimeDiff(hunt.waitSince, now) < g_Config.gankScanMs)
+            continue;
+
+        if (!ReadyToTravel(bot))
+            continue;
+
+        if (!StartHunt(bot, hunt, world, now))
+        {
+            hunt.waiting = true;
+            hunt.waitSince = now;
+        }
+    }
+}
+
 void RescueStranded(Player* bot)
 {
     ObjectGuid::LowType const guid = bot->GetGUID().GetCounter();
@@ -3074,6 +3382,7 @@ public:
         ProcessParties(playerOnline && !logoutAll);
         ProcessPartyRuns(playerOnline && !logoutAll);
         ProcessSoloHubs(playerOnline && !logoutAll);
+        ProcessGankers(playerOnline && !logoutAll);
 
         for (ObjectGuid::LowType lowGuid : g_DesiredBots)
         {
@@ -3202,7 +3511,7 @@ public:
                        { PLAYERHOOK_ON_PLAYER_JUST_DIED, PLAYERHOOK_CAN_GROUP_INVITE, PLAYERHOOK_ON_DELETE_FROM_DB,
                          PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST, PLAYERHOOK_ON_QUEST_ABANDON, PLAYERHOOK_ON_LOGIN,
                          PLAYERHOOK_ON_SAVE, PLAYERHOOK_ON_LOOT_ITEM, PLAYERHOOK_ON_QUEST_REWARD_ITEM,
-                         PLAYERHOOK_ON_GROUP_ROLL_REWARD_ITEM, PLAYERHOOK_CAN_EQUIP_ITEM })
+                         PLAYERHOOK_ON_GROUP_ROLL_REWARD_ITEM, PLAYERHOOK_CAN_EQUIP_ITEM, PLAYERHOOK_ON_PVP_KILL })
     {
     }
 
@@ -3308,7 +3617,21 @@ public:
         g_DesiredBots.erase(guid);
         g_StopWatchElapsed.erase(guid);
         g_SoloHub.erase(guid);
+        g_Gankers.erase(guid);
+        g_GankHunts.erase(guid);
+        TofuAutonomousAlt::SetGanker(guid, false);
         TofuAutonomousAlt::SetEnabled(guid, false);
+    }
+
+    // Runs on map threads: a ganker's kill starts the victim's cooldown for every ganker and counts for its hunt.
+    void OnPlayerPVPKill(Player* killer, Player* killed) override
+    {
+        if (!killer || !killed || !TofuAutonomousAlt::IsGanker(killer))
+            return;
+
+        TofuAutonomousAlt::RecordGankKill(killed->GetGUID().GetCounter());
+        std::lock_guard lock(g_GankEventMutex);
+        ++g_PendingGankKills[killer->GetGUID().GetCounter()];
     }
 
     // Runs on map threads: only reads the thread-safe registry and queues the character for the world thread.
@@ -3316,6 +3639,12 @@ public:
     {
         if (!player || !TofuAutonomousAlt::IsEnabled(player->GetGUID().GetCounter()) || !IsPlayerbot(player))
             return;
+
+        if (TofuAutonomousAlt::IsHunting(player))
+        {
+            std::lock_guard lock(g_GankEventMutex);
+            ++g_PendingGankDeaths[player->GetGUID().GetCounter()];
+        }
 
         if (!GetChallengeState(player).hardcore)
             return;
@@ -3354,6 +3683,7 @@ public:
             { "status", HandleStatus, SEC_PLAYER, Console::Yes },
             { "list", HandleList, SEC_PLAYER, Console::Yes },
             { "goldkeep", HandleGoldKeep, SEC_PLAYER, Console::Yes },
+            { "role", HandleRole, SEC_PLAYER, Console::Yes },
             { "reload", HandleReload, SEC_GAMEMASTER, Console::Yes },
             { "party", partyCommandTable },
         };
@@ -3459,6 +3789,81 @@ public:
         else
             handler->PSendSysMessage("{} keeps {} when you open the guild bank{}.", charName, FormatGold(keep.copper),
                                      changed ? "" : " (unchanged)");
+        return true;
+    }
+
+    // .autoalt role <character> <normal|gank>: a ganker hunts PvP-flagged enemy players while it plays on its own
+    // (Gank.*). Same rights as .autoalt start; never a Hardcore character or a party member.
+    static bool HandleRole(ChatHandler* handler, std::string name, std::string role)
+    {
+        if (!PlayerSettingsEnabled())
+        {
+            handler->SendSysMessage("Autonomous alt roles require EnablePlayerSettings = 1 in worldserver.conf.");
+            return false;
+        }
+
+        ObjectGuid guid;
+        if (!ResolveCharacter(handler, name, guid))
+            return false;
+
+        std::transform(role.begin(), role.end(), role.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (role != "normal" && role != "gank")
+        {
+            handler->PSendSysMessage("'{}' is not a role. Use normal or gank.", role);
+            return false;
+        }
+
+        ObjectGuid::LowType const lowGuid = guid.GetCounter();
+        std::string charName;
+        sCharacterCache->GetCharacterNameByGuid(guid, charName);
+        Player* connected = FindConnectedCharacter(guid);
+        bool const gank = role == "gank";
+
+        if (gank)
+        {
+            if (!g_DesiredBots.contains(lowGuid))
+            {
+                handler->PSendSysMessage("{} is not an autonomous alt. Turn it on first with .autoalt start {}.",
+                                         charName, charName);
+                return false;
+            }
+
+            ChallengeState const state = connected ? GetChallengeState(connected) : GetOfflineChallengeState(guid);
+            if (state.hardcore)
+            {
+                handler->PSendSysMessage("{} is on the Hardcore challenge and cannot be a ganker.", charName);
+                return false;
+            }
+
+            if (Party const* party = FindPartyOf(lowGuid))
+            {
+                handler->PSendSysMessage("{} is in party {}. Remove it from the party first.", charName, party->name);
+                return false;
+            }
+        }
+
+        PlayerSettingsStore::UpdateSetting(lowGuid, SETTING_SOURCE, SETTING_ROLE, gank ? ROLE_GANK : 0);
+        if (connected)
+            connected->UpdatePlayerSetting(SETTING_SOURCE, SETTING_ROLE, gank ? ROLE_GANK : 0);
+
+        TofuAutonomousAlt::SetGanker(lowGuid, gank);
+        if (gank)
+            g_Gankers.insert(lowGuid);
+        else
+        {
+            g_Gankers.erase(lowGuid);
+            g_GankHunts.erase(lowGuid);
+        }
+
+        if (!gank)
+            handler->PSendSysMessage("{} plays normally again.", charName);
+        else if (g_Config.gankEnable)
+            handler->PSendSysMessage("{} is a ganker. It hunts PvP-flagged enemy players while it plays on its own.",
+                                     charName);
+        else
+            handler->PSendSysMessage(
+                "{} is a ganker, but gankers are off (AutonomousAltBots.Gank.Enable = 0); it plays normally until then.",
+                charName);
         return true;
     }
 
@@ -3600,6 +4005,13 @@ public:
         if (Party const* current = FindPartyOf(lowGuid))
         {
             handler->PSendSysMessage("{} is already in party {}.", name, current->name);
+            return false;
+        }
+
+        if (g_Gankers.contains(lowGuid))
+        {
+            handler->PSendSysMessage("{} is a ganker and cannot join a party. Use .autoalt role {} normal first.", name,
+                                     name);
             return false;
         }
 

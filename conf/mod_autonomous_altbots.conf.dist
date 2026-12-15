@@ -205,6 +205,35 @@ AutonomousAltBots.Multibox.ConsumableKeep = 20
 AutonomousAltBots.Multibox.Gear = 0
 AutonomousAltBots.Multibox.GuildBankGold = 0
 
+# Gankers: an autonomous alt given the gank role with .autoalt role <character> gank (same rights as .autoalt start;
+# never a Hardcore character or a party member) hunts PvP-flagged enemy players while it plays on its own. It goes to
+# the open-world map with the most players it may attack (teleporting to the graveyard nearest one of them), rides to
+# a victim within HuntRange, and attacks; real players come before bots. It never attacks through the stock "pvp" rule.
+#   Enable                  - 1 = gankers hunt; 0 = the role is kept but gankers play like any alt
+#   MaxLevelsBelow          - a victim is from 0 to this many levels below the ganker, never above
+#   Hardcore.MaxLevelsAbove - a Hardcore victim (mod-challenge-modes) is attacked only when the ganker is at most this
+#   Hardcore.MaxLevelsBelow   many levels above it and at most this many levels below it; Hardcore victims are only
+#                             players on a game client, never bots (a Hardcore death is permanent)
+#   VictimCooldownMinutes   - after a ganker kills a player, no ganker targets that player for this long
+#   HuntRange               - yards around the ganker in which it looks for a victim
+#   ZoneMinutes             - a hunt moves to a new ground after this long
+#   IdleMinutes             - or after this long with no victim in range
+#   MaxDeaths               - or after this many deaths
+#   FleeHealthPct           - below this health, with two or more enemy players attacking, the ganker runs
+#   ScanSeconds             - with no victim anywhere, the ganker quests and looks again after this long
+# Victims are never in capitals, sanctuaries, battlegrounds, arenas, or Playerbots.PvpProhibitedZoneIds and AreaIds.
+AutonomousAltBots.Gank.Enable = 0
+AutonomousAltBots.Gank.MaxLevelsBelow = 15
+AutonomousAltBots.Gank.Hardcore.MaxLevelsAbove = 3
+AutonomousAltBots.Gank.Hardcore.MaxLevelsBelow = 2
+AutonomousAltBots.Gank.VictimCooldownMinutes = 10
+AutonomousAltBots.Gank.HuntRange = 300
+AutonomousAltBots.Gank.ZoneMinutes = 15
+AutonomousAltBots.Gank.IdleMinutes = 3
+AutonomousAltBots.Gank.MaxDeaths = 3
+AutonomousAltBots.Gank.FleeHealthPct = 30
+AutonomousAltBots.Gank.ScanSeconds = 60
+
 # Extra detail in the worldserver log.
 AutonomousAltBots.VerboseLogging = 0
 

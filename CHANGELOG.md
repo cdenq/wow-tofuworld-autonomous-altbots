@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.24] - 2026-12-15 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- Gankers (`Gank.*`, off by default): `.autoalt role <character> <normal|gank>` (stored in `character_settings` index 1; same rights as `.autoalt start`; refused for Hardcore characters and party members, and `party add` refuses gankers). With `Gank.Enable = 1` a ganker picks the open-world map with the most players it may attack, teleports to the friendly or neutral graveyard nearest one of them, and hunts with the playerbots strategy `tofu gank` (no quest, grind, new rpg, or stock `pvp`). Victims: an enemy, PvP-flagged, 0 to `MaxLevelsBelow` levels below; a Hardcore victim only on a game client, with the ganker from `Hardcore.MaxLevelsBelow` below to `Hardcore.MaxLevelsAbove` above it; never in capitals, sanctuaries, battlegrounds, arenas, or prohibited zones; `VictimCooldownMinutes` after any ganker killed it (`OnPlayerPVPKill`). A hunt moves on after `ZoneMinutes`, `IdleMinutes` with no victim in range, or `MaxDeaths`; with no victim anywhere the ganker quests (without stock `pvp`) and looks again after `ScanSeconds`. `.autoalt status` shows the role and hunt. Startup line now also counts gankers; logs `ganker <name> hunts in <zone> (<n> target(s) on that map)` and `ganker <name> left <zone> (<k> kill(s), <d> death(s)): <why>`.
+
 ## [1.0.1-tofu.23] - 2026-12-07 (Tofu Worldview fork, branch tofu)
 
 ### Changed
