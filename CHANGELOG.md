@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.26] - 2026-12-15 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- Whisper reply (`Whisper.Enable`, `Whisper.Message`, `Whisper.CooldownSeconds`; off by default): an alt playing on its own (no real player as its master) answers a whisper from a real player who may not control it with the message, at most once per cooldown per sender, and the whisper never reaches its command handler (playerbots fork `TofuAutonomousAlt::HandleStrangerWhisper`). People who may control it, and the player it follows, still command it by whisper.
+- Invites from anyone (`Invite.AnyPlayer`, off by default): any real player, of either faction, may invite an alt (playerbots fork `TofuAutonomousAlt::CanInvite`); it joins as that player's altbot (he becomes its master) and plays on its own again once it leaves his group. A party member invited this way leaves its party group as for a controlling player.
+
 ## [1.0.1-tofu.25] - 2026-12-15 (Tofu Worldview fork, branch tofu)
 
 ### Added

@@ -104,7 +104,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.25";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.26";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -133,6 +133,7 @@ struct AutonomousAltConfig
 
     // Parties.
     bool partyEnable = false;
+    bool inviteAnyPlayer = false;  // Invite.AnyPlayer: any real player may invite an alt, not only one who may control it
     float partyRegroupDistance = 300.0f;
 
     // Self Crafted.
@@ -331,6 +332,7 @@ void LoadConfig()
             g_Config.restrictingIndexes.push_back(*index);
 
     g_Config.partyEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Party.Enable", false);
+    g_Config.inviteAnyPlayer = sConfigMgr->GetOption<bool>("AutonomousAltBots.Invite.AnyPlayer", false);
     g_Config.partyRegroupDistance = sConfigMgr->GetOption<float>("AutonomousAltBots.Party.RegroupDistance", 300.0f);
 
     g_Config.selfCraftedEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.SelfCrafted.Enable", true);
@@ -437,6 +439,12 @@ void LoadConfig()
     settings.restockDurabilityPct = sConfigMgr->GetOption<float>("AutonomousAltBots.Hub.DurabilityPct", 25.0f);
     settings.multiboxEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Enable", false);
     settings.multiboxTraining = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Training", true);
+    settings.whisperEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Whisper.Enable", false);
+    settings.whisperMessage = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Whisper.Message",
+                                                                 "I am an autonomous bot. I am not being piloted by any humans.");
+    settings.whisperCooldownMs =
+        sConfigMgr->GetOption<uint32>("AutonomousAltBots.Whisper.CooldownSeconds", 10) * IN_MILLISECONDS;
+    settings.inviteAnyPlayer = g_Config.inviteAnyPlayer;
     TofuAutonomousAlt::SetSettings(settings);
 
     g_Config.gankEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Gank.Enable", false);
@@ -3676,8 +3684,7 @@ public:
         return !TofuAutonomousAlt::IsMultiboxAlt(player);
     }
 
-    // World thread (CMSG_GROUP_INVITE is thread-unsafe). The core refuses an invite to anyone already in a group, and
-    // a party member is always in its party group, so a real player who may control the member takes it out first.
+    // World thread (CMSG_GROUP_INVITE is thread-unsafe). The core refuses an invite to anyone already in a group, and a party member is always in its party group, so a real player who may invite the member (who may control it, or any real player with Invite.AnyPlayer) takes it out first.
     bool OnPlayerCanGroupInvite(Player* player, std::string& membername) override
     {
         if (!g_Config.partyEnable || !player || !IsRealPlayer(player))
@@ -3696,7 +3703,7 @@ public:
         if (!group || group == player->GetGroup() || GroupedWithRealPlayer(invitee))
             return true;
 
-        if (!TofuAutonomousAlt::CanControl(invitee, player))
+        if (!TofuAutonomousAlt::CanInvite(invitee, player))
             return true;  // the bot's own invite handling declines
 
         invitee->RemoveFromGroup();

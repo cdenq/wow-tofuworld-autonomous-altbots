@@ -72,6 +72,16 @@ AutonomousAltBots.Hardcore.MaxLevelsAbove = 2
 # Progression, which mod-challenge-modes lets group with anyone). Must match mod-challenge-modes' grouping rule.
 AutonomousAltBots.Challenge.RestrictingIndexes = "0,2,3,6,9"
 
+# Strangers. Requires the Tofu fork of mod-playerbots at the matching commit.
+#   Whisper.Enable          - 1: an alt playing on its own (no real player as its master) answers a whisper from a real player who may not control it (not its account, guild with Playerbots.AllowGuildBots, a linked account, or a GM) with Whisper.Message and takes no command from it. People who may control it, and the player it follows as an altbot, still give it whisper commands.
+#   Whisper.Message         - the reply (empty: the whisper is swallowed without a reply)
+#   Whisper.CooldownSeconds - at most one reply per alt and sender in this time; whispers in between get no reply
+#   Invite.AnyPlayer        - 1: any real player may invite an alt (either faction); it joins as that player's altbot, follows and takes his commands, and plays on its own again after it leaves his group or he logs out. 0: only a real player who may control it. Party members still decline while queued for or inside a dungeon or on a hub trip.
+AutonomousAltBots.Whisper.Enable = 0
+AutonomousAltBots.Whisper.Message = "I am an autonomous bot. I am not being piloted by any humans."
+AutonomousAltBots.Whisper.CooldownSeconds = 10
+AutonomousAltBots.Invite.AnyPlayer = 0
+
 # Parties (.autoalt party ...), stored in acore_characters.tofu_autoalt_party and tofu_autoalt_party_member. Requires
 # the Tofu fork of mod-playerbots at the matching commit.
 #   Enable          - 1 groups party members that are playing; 0 leaves every alt solo and turns the commands off
