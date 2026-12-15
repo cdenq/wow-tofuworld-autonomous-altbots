@@ -3,6 +3,19 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.25] - 2026-12-15 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- Level trips to the guild hub (`Hub.LevelInterval`, 0 = off): a solo alt, or a party by its lowest member, goes to the hub every `LevelInterval` levels gained since its last hub trip of any kind, without waiting for `Hub.MinIntervalMinutes`. After a level trip it teleports on to a zone for its level (`TofuTeleportForLevel`, preferring a zone other than the one it left), and party followers are brought to the leader by the regroup teleport; Hardcore alts and parties go back to where they were. Other trips (bags, durability, ammo, reagents, tools, stations, profession ranks) still go back to the return point. Log `<name> left the hub for a new zone (level trip)`. With `LevelUp.LearnTrainerSpells = 0` and `LevelUp.TeleportForLevel = 0`, class spells are paid for at the hub class trainer and zones change only through the hub.
+- Reagent trips (`Hub.ReagentMin`, 0 = off): a class-spell reagent sold by the hub vendor (`Hub.SellRepairEntry`'s own list) below this count calls for a trip; the vendor errand buys it.
+
+### Changed
+
+- With `Hub.Enable = 1` and `Hub.AmmoVendorEntry` set, hunters no longer walk to a world ammo vendor (`Restock.*`); low ammo calls for a hub trip instead.
+- A hub visit that ends drops the alt's return point only once the teleport back is under way (as `LeaveHub` does since tofu.20), so a failed teleport keeps it.
+- Quest spells are learned at level-up also with `LevelUp.LearnTrainerSpells = 0` (playerbots fork).
+
 ## [1.0.1-tofu.24] - 2026-12-15 (Tofu Worldview fork, branch tofu)
 
 ### Added

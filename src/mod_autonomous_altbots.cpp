@@ -104,7 +104,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.24";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.25";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -153,6 +153,7 @@ struct AutonomousAltConfig
     bool hubEnable = false;
     uint32 hubMaxMs = 5 * MINUTE * IN_MILLISECONDS;
     uint32 hubMinIntervalMs = 20 * MINUTE * IN_MILLISECONDS;
+    uint32 hubLevelInterval = 0;  // a trip every this many levels, then on to a new zone (0 = off)
 
     // Leaving the guild hub: an alt there with nothing to do teleports back to its quests.
     bool hubEscapeEnable = false;
@@ -213,6 +214,8 @@ struct PartyRun
     uint32 nextDungeonAt = 0;    // getMSTime() before which no new queue (0 = now)
     uint8 lastRepeatLevel = 0;   // lowest member level of the last repeat run
     uint32 lastHubAt = 0;
+    uint8 hubLevel = 0;          // lowest member level at the last hub trip (0 = not seen yet)
+    bool moveOn = false;         // this trip is a level trip: the party goes on to a new zone after it
     ReturnPoint back;
     std::string status = "questing";
 };
@@ -222,6 +225,8 @@ struct SoloHub
     bool active = false;
     uint32 since = 0;
     uint32 lastHubAt = 0;
+    uint8 hubLevel = 0;   // level at the last hub trip (0 = not seen yet)
+    bool moveOn = false;  // this trip is a level trip: the alt goes on to a new zone after it
     ReturnPoint back;
 };
 
@@ -379,6 +384,7 @@ void LoadConfig()
     g_Config.hubMaxMs = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Hub.MaxMinutes", 5) * MINUTE * IN_MILLISECONDS;
     g_Config.hubMinIntervalMs =
         sConfigMgr->GetOption<uint32>("AutonomousAltBots.Hub.MinIntervalMinutes", 20) * MINUTE * IN_MILLISECONDS;
+    g_Config.hubLevelInterval = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Hub.LevelInterval", 0);
     g_Config.hubEscapeEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Hub.Escape.Enable", false);
     g_Config.hubEscapeIdleMs =
         sConfigMgr->GetOption<uint32>("AutonomousAltBots.Hub.Escape.IdleSeconds", 60) * IN_MILLISECONDS;
@@ -411,6 +417,7 @@ void LoadConfig()
     hub.sellRepairEntry = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Hub.SellRepairEntry", 900003);
     hub.ammoVendorEntry = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Hub.AmmoVendorEntry", 0);
     hub.errandStuckMs = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Hub.ErrandStuckSeconds", 20) * IN_MILLISECONDS;
+    hub.reagentMin = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Hub.ReagentMin", 0);
     TofuAutonomousAlt::SetHubSettings(hub);
 
     TofuAutonomousAlt::Settings settings;
@@ -1418,12 +1425,13 @@ void TeleportHome(Player* bot)
     bot->TeleportTo(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ, bot->GetOrientation());
 }
 
-void TeleportBack(Player* bot, ReturnPoint const& back)
+// Returns whether the teleport to the return point started (false: no point, or it failed, and the alt goes home).
+bool TeleportBack(Player* bot, ReturnPoint const& back)
 {
-    if (back.set)
-        bot->TeleportTo(back.mapId, back.x, back.y, back.z, back.o);
-    else
-        TeleportHome(bot);
+    if (back.set && bot->TeleportTo(back.mapId, back.x, back.y, back.z, back.o))
+        return true;
+    TeleportHome(bot);
+    return false;
 }
 
 void StartHubVisit(Player* bot)
@@ -1437,20 +1445,67 @@ void StartHubVisit(Player* bot)
 
 void ClearReturnPoint(ObjectGuid::LowType guid);
 
-void EndHubVisit(Player* bot, ReturnPoint const& back)
+// Ends the hub visit state (errands, the tofu hub strategy) without moving the alt.
+void FinishHubVisit(Player* bot)
 {
     TofuAutonomousAlt::SetHubVisit(bot->GetGUID().GetCounter(), false);
-    ClearReturnPoint(bot->GetGUID().GetCounter());
     if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
         if (botAI->HasStrategy("tofu hub", BOT_STATE_NON_COMBAT))
             botAI->ChangeStrategy("-tofu hub", BOT_STATE_NON_COMBAT);
-    TeleportBack(bot, back);
 }
 
-// Whether a trip to the hub is due: something to fix, and not too soon after the last one.
-bool HubTripDue(uint32 needs, uint32 lastHubAt, uint32 now)
+// Back to where it left for the hub. The return point is dropped only once that teleport is under way, so a failed
+// teleport keeps it for the next hub escape or rescue.
+void EndHubVisit(Player* bot, ReturnPoint const& back)
 {
-    if (!g_Config.hubEnable || !needs)
+    FinishHubVisit(bot);
+    if (TeleportBack(bot, back))
+        ClearReturnPoint(bot->GetGUID().GetCounter());
+}
+
+// After a level trip: on to a zone for its level, away from the zone it left for the hub (TofuTeleportForLevel). When
+// no teleport starts (no destination for its level), it goes back to its return point instead. Returns whether it
+// moved on.
+bool EndHubVisitMoveOn(Player* bot, ReturnPoint const& back)
+{
+    FinishHubVisit(bot);
+    uint32 const avoidZone =
+        back.set ? sMapMgr->GetZoneId(PHASEMASK_NORMAL, back.mapId, back.x, back.y, back.z) : bot->GetZoneId();
+    sRandomPlayerbotMgr.TofuTeleportForLevel(bot, avoidZone);
+    if (bot->IsBeingTeleported())
+    {
+        ClearReturnPoint(bot->GetGUID().GetCounter());
+        LOG_INFO("module", "mod-autonomous-altbots: {} left the hub for a new zone (level trip)", bot->GetName());
+        return true;
+    }
+
+    if (TeleportBack(bot, back))
+        ClearReturnPoint(bot->GetGUID().GetCounter());
+    return false;
+}
+
+// A level trip is due once hubLevelInterval levels have been gained since the last hub trip. The first sighting (and a
+// level below the recorded one) only records the level.
+bool LevelTripDue(uint8& hubLevel, uint8 level)
+{
+    if (!g_Config.hubLevelInterval)
+        return false;
+    if (!hubLevel || level < hubLevel)
+    {
+        hubLevel = level;
+        return false;
+    }
+    return level >= hubLevel + g_Config.hubLevelInterval;
+}
+
+// Whether a trip to the hub is due: a level trip (any time), or something to fix and not too soon after the last one.
+bool HubTripDue(uint32 needs, uint32 lastHubAt, uint32 now, bool levelTrip)
+{
+    if (!g_Config.hubEnable)
+        return false;
+    if (levelTrip)
+        return true;
+    if (!needs)
         return false;
 
     // Low ammo goes sooner (GetRestockNeeds reports it only when the hub sells ammo).
@@ -1958,9 +2013,14 @@ void ProcessPartyRuns(bool active)
                     ready = ready && ReadyToTravel(member);
                 }
 
-                if (ready && HubTripDue(needs, run.lastHubAt, now))
+                // The leader is the lowest-level member, so the party's level trips follow its level.
+                uint8 const partyLevel = leader->GetLevel();
+                bool const levelTrip = LevelTripDue(run.hubLevel, partyLevel);
+                if (ready && HubTripDue(needs, run.lastHubAt, now, levelTrip))
                 {
                     run.back = PointOf(leader);
+                    run.moveOn = levelTrip;
+                    run.hubLevel = partyLevel;
                     run.phase = PartyPhase::Hub;
                     run.since = now;
                     run.memberCount = static_cast<uint32>(grouped.size());
@@ -2076,9 +2136,42 @@ void ProcessPartyRuns(bool active)
 
                 if (allDone || getMSTimeDiff(run.since, now) > g_Config.hubMaxMs || !active)
                 {
-                    for (Player* member : online)
-                        if (TofuAutonomousAlt::IsHubVisitActive(member->GetGUID().GetCounter()))
-                            EndHubVisit(member, run.back);
+                    // After a level trip the leader goes on to a new zone and the followers stay until the next check's
+                    // regroup teleport brings them to it; a Hardcore party (or one with no leader at the hub) goes
+                    // back.
+                    Player* moveOnLeader = nullptr;
+                    if (run.moveOn && active)
+                        for (Player* member : online)
+                        {
+                            ObjectGuid::LowType const guid = member->GetGUID().GetCounter();
+                            auto const role = g_PartyRole.find(guid);
+                            if (role != g_PartyRole.end() && role->second == guid &&
+                                TofuAutonomousAlt::IsHubVisitActive(guid) && !GetChallengeState(member).hardcore)
+                                moveOnLeader = member;
+                        }
+
+                    if (moveOnLeader)
+                    {
+                        bool const movedOn = EndHubVisitMoveOn(moveOnLeader, run.back);
+                        for (Player* member : online)
+                        {
+                            if (member == moveOnLeader ||
+                                !TofuAutonomousAlt::IsHubVisitActive(member->GetGUID().GetCounter()))
+                                continue;
+                            if (movedOn)
+                            {
+                                FinishHubVisit(member);
+                                ClearReturnPoint(member->GetGUID().GetCounter());
+                            }
+                            else
+                                EndHubVisit(member, run.back);
+                        }
+                    }
+                    else
+                        for (Player* member : online)
+                            if (TofuAutonomousAlt::IsHubVisitActive(member->GetGUID().GetCounter()))
+                                EndHubVisit(member, run.back);
+                    run.moveOn = false;
                     run.phase = PartyPhase::Open;
                     run.since = now;
                     run.lastHubAt = now;
@@ -2115,8 +2208,13 @@ void ProcessSoloHubs(bool active)
             if (TofuAutonomousAlt::IsHubVisitDone(lowGuid) || getMSTimeDiff(hub.since, now) > g_Config.hubMaxMs ||
                 !active || GroupedWithRealPlayer(bot))
             {
-                EndHubVisit(bot, hub.back);
+                // A level trip goes on to a new zone (never for Hardcore alts, which go back to where they were).
+                if (hub.moveOn && active && !GroupedWithRealPlayer(bot) && !GetChallengeState(bot).hardcore)
+                    EndHubVisitMoveOn(bot, hub.back);
+                else
+                    EndHubVisit(bot, hub.back);
                 hub.active = false;
+                hub.moveOn = false;
                 hub.lastHubAt = now;
             }
             continue;
@@ -2126,9 +2224,13 @@ void ProcessSoloHubs(bool active)
             TofuAutonomousAlt::IsHubVisitActive(lowGuid))
             continue;
 
-        if (!ReadyToTravel(bot) || !HubTripDue(TofuAutonomousAlt::GetRestockNeeds(bot), hub.lastHubAt, now))
+        uint8 const level = bot->GetLevel();
+        bool const levelTrip = LevelTripDue(hub.hubLevel, level);
+        if (!ReadyToTravel(bot) || !HubTripDue(TofuAutonomousAlt::GetRestockNeeds(bot), hub.lastHubAt, now, levelTrip))
             continue;
 
+        hub.moveOn = levelTrip;
+        hub.hubLevel = level;
         hub.back = PointOf(bot);
         SaveReturnPoint(lowGuid, hub.back);
         hub.active = true;

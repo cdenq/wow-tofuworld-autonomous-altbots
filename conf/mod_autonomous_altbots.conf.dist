@@ -27,7 +27,10 @@ AutonomousAltBots.Strategy.NewRpg = 1
 # On level-up:
 #   TeleportForLevel   - move to a zone that fits the new level (never to a city, so the hearthstone is not changed)
 #   LearnTrainerSpells - learn class-trainer spells and pay the trainer cost (also once at each login);
-#                        never profession recipes, riding, or weapon skills; spells it cannot afford wait for later
+#                        never profession recipes, riding, or weapon skills; spells it cannot afford wait for later.
+#                        With 0 and Hub.Enable = 1, class spells are paid for at the hub class trainer on hub trips
+#                        (Hub.LevelInterval makes those regular); with TeleportForLevel = 0, zones change only after
+#                        level trips
 #   AutoTalents        - spend new talent points in the character's current tree (a character with no points
 #                        spent yet gets a random tree, so spend the first point yourself)
 AutonomousAltBots.LevelUp.TeleportForLevel = 1
@@ -124,13 +127,19 @@ AutonomousAltBots.Dungeon.RunTimeoutMinutes = 90
 # (DurabilityPct), low ammo, a missing profession tool, a forge or anvil craft ready, or a profession rank waiting, it
 # (or the whole party) teleports to the hub point, each bot walks its errands there (sell and repair at SellRepairEntry,
 # ammo from the AmmoVendorEntry list through that NPC, its class trainer, each profession trainer, the forge and anvil),
-# and it teleports back to where it was when everyone is done or after MaxMinutes.
+# and it teleports back to where it was when everyone is done or after MaxMinutes. Hunters do not walk to world ammo
+# vendors while AmmoVendorEntry is set; low ammo calls for a hub trip instead.
 #   Map, X, Y, Z, O       - the hub point (default: the Tofu Worldview guild hub)
 #   Radius                - errand NPCs and objects are looked for within this many yards of the hub point
 #   SellRepairEntry       - creature entry that buys and repairs (0 = any NPC with the repair flag)
 #   AmmoVendorEntry       - npc_vendor list sold through SellRepairEntry for ammo (0 = that NPC's own list)
 #   MinIntervalMinutes    - at least this long between trips (a quarter of it for a missing tool or low ammo)
 #   ErrandStuckSeconds    - a bot that has not reached an errand NPC after this long steps next to it
+#   LevelInterval         - a trip every this many levels gained since the last hub trip (a party: its lowest member),
+#                           not held back by MinIntervalMinutes; after it the alt or party goes on to a zone for its
+#                           level, away from the zone it left (Hardcore: back to where it was). 0 = off
+#   ReagentMin            - a reagent of a known class spell that SellRepairEntry's own list sells, carried below this
+#                           count, calls for a trip. 0 = off
 AutonomousAltBots.Hub.Enable = 0
 AutonomousAltBots.Hub.Map = 1
 AutonomousAltBots.Hub.X = 16228.407
@@ -145,6 +154,8 @@ AutonomousAltBots.Hub.DurabilityPct = 25
 AutonomousAltBots.Hub.MaxMinutes = 5
 AutonomousAltBots.Hub.MinIntervalMinutes = 20
 AutonomousAltBots.Hub.ErrandStuckSeconds = 20
+AutonomousAltBots.Hub.LevelInterval = 0
+AutonomousAltBots.Hub.ReagentMin = 0
 
 # Leaving the guild hub. An alt that logs in at the hub, or stands idle there (no restock trip under way) for
 # IdleSeconds, teleports out: to the point it left for its last hub trip or dungeon queue (kept across logouts and
