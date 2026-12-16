@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.28] - 2026-12-16 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- Hearthstone in the leveling zone (`Hearth.*`, off by default): an alt out questing whose hearthstone is on another map, farther than `RebindDistance` (1000 yards), or in the hub area binds at the nearest friendly innkeeper within `MaxInnDistance` (1500 yards) on its map, checked at most every 2 minutes (innkeeper index built at startup, log `hearthstone index: <n> innkeeper spawn(s) on <m> map(s)`; each bind logs `<name> bound its hearthstone at <inn> (<zone>)`).
+
+### Fixed
+
+- Alts stuck at the guild hub: the hub escape counts a level-zone teleport only when one started (before, it logged "left the hub (level zone)" and stayed when no destination was found), and falls back to the hearthstone when that is bound outside the hub; when nothing works it logs `stays at the hub for now (...)` once and tries again after `Hub.Escape.IdleSeconds`.
+- A hub trip cut short by a logout no longer carries over into the next login (`g_SoloHub` is cleared with the rest of an alt's per-login state).
+
 ## [1.0.1-tofu.27] - 2026-12-16 (Tofu Worldview fork, branch tofu)
 
 ### Fixed

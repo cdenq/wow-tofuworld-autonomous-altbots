@@ -104,7 +104,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.27";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.28";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -160,6 +160,11 @@ struct AutonomousAltConfig
     bool hubEscapeEnable = false;
     uint32 hubEscapeIdleMs = 60 * IN_MILLISECONDS;
     bool hubEscapeQuestTarget = true;
+
+    // Hearthstone: an alt binds at the nearest friendly inn of the zone it levels in, never at the hub.
+    bool hearthEnable = false;
+    float hearthRebindDistance = 1000.0f;
+    float hearthMaxInnDistance = 1500.0f;
 
     // Multibox: a real player's own altbots in his group copy his quests, training, and vendor visits.
     bool multiboxEnable = false;
@@ -269,6 +274,7 @@ std::unordered_map<ObjectGuid::LowType, ReturnPoint> g_ReturnPoints;
 std::unordered_map<ObjectGuid::LowType, uint32> g_HubIdleSince; // first check it was seen idle at the hub
 std::unordered_set<ObjectGuid::LowType> g_RescueCheckedThisLogin; // had its first stranded check since login
 std::unordered_set<ObjectGuid::LowType> g_HubStayLogged; // "stays at the hub" logged this login
+std::unordered_map<ObjectGuid::LowType, uint32> g_HearthCheckedAt; // last hearthstone check, getMSTime
 
 // Hardcore alts that died since the last update (filled from map threads, handled on the world thread).
 std::mutex g_PendingDeathsMutex;
@@ -391,6 +397,9 @@ void LoadConfig()
     g_Config.hubEscapeIdleMs =
         sConfigMgr->GetOption<uint32>("AutonomousAltBots.Hub.Escape.IdleSeconds", 60) * IN_MILLISECONDS;
     g_Config.hubEscapeQuestTarget = sConfigMgr->GetOption<bool>("AutonomousAltBots.Hub.Escape.QuestTarget", true);
+    g_Config.hearthEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Hearth.Enable", false);
+    g_Config.hearthRebindDistance = sConfigMgr->GetOption<float>("AutonomousAltBots.Hearth.RebindDistance", 1000.0f);
+    g_Config.hearthMaxInnDistance = sConfigMgr->GetOption<float>("AutonomousAltBots.Hearth.MaxInnDistance", 1500.0f);
 
     g_Config.multiboxEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Enable", false);
     g_Config.multiboxQuests = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Quests", true);
@@ -1731,17 +1740,136 @@ bool LeaveHub(Player* bot, char const* why)
 
     if (!hardcore)
     {
+        // TofuTeleportForLevel does nothing when it finds no destination for the level: count only a teleport that
+        // started.
         sRandomPlayerbotMgr.TofuTeleportForLevel(bot);
-        LOG_INFO("module", "mod-autonomous-altbots: {} {}; left the hub (level zone)", bot->GetName(), why);
+        if (bot->IsBeingTeleported())
+        {
+            LOG_INFO("module", "mod-autonomous-altbots: {} {}; left the hub (level zone)", bot->GetName(), why);
+            return true;
+        }
+    }
+
+    // Last resort: its hearthstone, when it is bound outside the hub (with Hearth.Enable, an inn of its leveling zone).
+    if (IsOpenWorldMap(bot->m_homebindMapId) &&
+        !PointInHubArea(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) &&
+        bot->TeleportTo(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ,
+                        bot->GetOrientation()))
+    {
+        LOG_INFO("module", "mod-autonomous-altbots: {} {}; left the hub (hearthstone)", bot->GetName(), why);
         return true;
     }
 
     if (g_HubStayLogged.insert(guid).second)
         LOG_INFO("module",
-                 "mod-autonomous-altbots: {} {}; stays at the hub (Hardcore: no return point, no quest NPC to go to, and "
-                 "no level-zone teleport)",
+                 "mod-autonomous-altbots: {} {}; stays at the hub for now (no return point, no quest NPC, no "
+                 "level-zone destination, and its hearthstone is in the hub); tries again after Hub.Escape.IdleSeconds",
                  bot->GetName(), why);
     return false;
+}
+
+// ---- Hearthstone in the leveling zone ----
+
+// Innkeeper spawns in the open world, normal phase, outside the hub, by map. Built once at startup (Hearth.Enable).
+struct InnSpawn
+{
+    uint32 entry = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float o = 0.0f;
+};
+
+std::unordered_map<uint32, std::vector<InnSpawn>> g_InnSpawns; // map id -> innkeepers
+bool g_InnIndexBuilt = false;
+
+void BuildInnIndex()
+{
+    if (g_InnIndexBuilt)
+        return;
+    g_InnIndexBuilt = true;
+
+    std::size_t count = 0;
+    for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+    {
+        CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(data.id);
+        if (!creature)
+            continue;
+        uint32 const npcflag = data.npcflag ? data.npcflag : creature->npcflag;
+        if (!(npcflag & UNIT_NPC_FLAG_INNKEEPER))
+            continue;
+        if (!(data.phaseMask & PHASEMASK_NORMAL) || !IsOpenWorldMap(data.mapid))
+            continue;
+        if (PointInHubArea(data.mapid, data.posX, data.posY, data.posZ))
+            continue;
+
+        g_InnSpawns[data.mapid].push_back({ data.id, data.posX, data.posY, data.posZ, data.orientation });
+        ++count;
+    }
+
+    LOG_INFO("module", "mod-autonomous-altbots: hearthstone index: {} innkeeper spawn(s) on {} map(s)", count,
+             g_InnSpawns.size());
+}
+
+// Every 2 minutes at most: an alt out questing whose hearthstone is on another map, farther than RebindDistance, or in
+// the hub binds at the nearest friendly innkeeper within MaxInnDistance on its map (no walk; SetHomebind writes
+// character_homebind). Not on a hub trip, in a party's dungeon phase, at the hub, or with a real player.
+void UpdateHearth(Player* bot)
+{
+    if (!g_Config.hearthEnable)
+        return;
+
+    ObjectGuid::LowType const guid = bot->GetGUID().GetCounter();
+    uint32 const now = getMSTime();
+    if (auto const itr = g_HearthCheckedAt.find(guid);
+        itr != g_HearthCheckedAt.end() && getMSTimeDiff(itr->second, now) < 2 * MINUTE * IN_MILLISECONDS)
+        return;
+
+    if (!ReadyToTravel(bot) || InHubArea(bot) || GroupedWithRealPlayer(bot) ||
+        TofuAutonomousAlt::IsHubVisitActive(guid) || g_PartyBusy.contains(guid))
+        return;
+
+    g_HearthCheckedAt[guid] = now;
+
+    bool const homeInHub = PointInHubArea(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ);
+    if (!homeInHub && bot->m_homebindMapId == bot->GetMapId() &&
+        bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) <= g_Config.hearthRebindDistance)
+        return;
+
+    BuildInnIndex();
+    auto const inns = g_InnSpawns.find(bot->GetMapId());
+    if (inns == g_InnSpawns.end())
+        return;
+
+    FactionTemplateEntry const* botFaction = bot->GetFactionTemplateEntry();
+    InnSpawn const* best = nullptr;
+    float bestDist = g_Config.hearthMaxInnDistance;
+    for (InnSpawn const& inn : inns->second)
+    {
+        float const dist = bot->GetExactDist(inn.x, inn.y, inn.z);
+        if (dist > bestDist)
+            continue;
+
+        CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(inn.entry);
+        if (!creature)
+            continue;
+        FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(creature->faction);
+        if (faction && botFaction && (faction->IsHostileTo(*botFaction) || botFaction->IsHostileTo(*faction)))
+            continue;
+
+        best = &inn;
+        bestDist = dist;
+    }
+    if (!best)
+        return;
+
+    WorldLocation const bind(bot->GetMapId(), best->x, best->y, best->z, best->o);
+    bot->SetHomebind(bind, sMapMgr->GetAreaId(PHASEMASK_NORMAL, bind));
+
+    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(best->entry);
+    AreaTableEntry const* zone = sAreaTableStore.LookupEntry(sMapMgr->GetZoneId(PHASEMASK_NORMAL, bind));
+    LOG_INFO("module", "mod-autonomous-altbots: {} bound its hearthstone at {} ({})", bot->GetName(),
+             creature ? creature->Name : std::to_string(best->entry), zone ? zone->area_name[0] : "unknown zone");
 }
 
 // Online members of a party that play as bots and are not with a real player.
@@ -3449,6 +3577,8 @@ public:
         BuildDepositExclusions();
         if (g_Config.hubEscapeEnable && g_Config.hubEscapeQuestTarget)
             BuildQuestNpcIndex();
+        if (g_Config.hearthEnable)
+            BuildInnIndex();
         g_StartupElapsed = 0;
         g_CheckElapsed = 0;
         g_NoPlayerElapsed = 0;
@@ -3505,6 +3635,10 @@ public:
                 g_RescueCheckedThisLogin.erase(lowGuid);
                 g_HubIdleSince.erase(lowGuid);
                 g_HubStayLogged.erase(lowGuid);
+                g_HearthCheckedAt.erase(lowGuid);
+                // A hub trip cut short by a logout is not resumed at the next login: every login starts clean (the
+                // return point it saved is kept, so the hub escape can still send it back there).
+                g_SoloHub.erase(lowGuid);
                 TofuAutonomousAlt::ClearBotState(lowGuid);
 
                 // Never log in while no real player is in the world.
@@ -3550,6 +3684,7 @@ public:
             }
 
             RescueStranded(connected);
+            UpdateHearth(connected);
             ApplyAutonomousStrategies(connected, state);
         }
 

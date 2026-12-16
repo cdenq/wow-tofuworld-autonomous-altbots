@@ -170,7 +170,8 @@ AutonomousAltBots.Hub.ReagentMin = 0
 # Leaving the guild hub. An alt that logs in at the hub, or stands idle there (no restock trip under way) for
 # IdleSeconds, teleports out: to the point it left for its last hub trip or dungeon queue (kept across logouts and
 # restarts), else to the NPC of a quest in its log (a completed quest's ender first, then the quest nearest its level),
-# else to a zone for its level. Hardcore alts never take the level-zone teleport, and skip quests more than
+# else to a zone for its level, else to its hearthstone when that is bound outside the hub (a failed attempt is tried
+# again after IdleSeconds). Hardcore alts never take the level-zone teleport, and skip quests more than
 # Hardcore.MaxLevelsAbove levels above them. Party followers are brought along by their leader. Alts grouped with a real
 # player are left alone. With Enable = 0, an alt found at the hub is sent to its homebind, as before.
 #   Enable       - 1 = on
@@ -179,6 +180,18 @@ AutonomousAltBots.Hub.ReagentMin = 0
 AutonomousAltBots.Hub.Escape.Enable = 0
 AutonomousAltBots.Hub.Escape.IdleSeconds = 60
 AutonomousAltBots.Hub.Escape.QuestTarget = 1
+
+# Hearthstone in the leveling zone. An alt out questing (open world, not at the hub, not on a hub trip or a party's
+# dungeon run, not with a real player) checks its hearthstone at most every 2 minutes: when it is bound on another map,
+# farther than RebindDistance yards away, or in the hub area, the alt binds at the nearest friendly innkeeper within
+# MaxInnDistance yards on its map, at once (no walk). Every "go home" fallback then lands it in its leveling zone instead
+# of the hub. The bind stays when a player later plays the character. Log "<name> bound its hearthstone at <inn> (<zone>)".
+#   Enable          - 1 = on
+#   RebindDistance  - yards from its current bind before it rebinds
+#   MaxInnDistance  - only an innkeeper within this many yards is used
+AutonomousAltBots.Hearth.Enable = 0
+AutonomousAltBots.Hearth.RebindDistance = 1000
+AutonomousAltBots.Hearth.MaxInnDistance = 1500
 
 # Multibox: a real player's altbots in his party or raid (every playerbot whose master he is, on any account, enrolled or
 # not; never random bots) follow his turn-ins. Bots get his quests by sharing (for example Jamba's auto-share; the
