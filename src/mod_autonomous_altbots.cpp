@@ -48,6 +48,7 @@
 #include "Timer.h"
 #include "GameGraveyard.h"
 #include "GameObject.h"
+#include "GameObjectAI.h"
 #include "GuildMgr.h"
 #include "Guild.h"
 #include "QuestDef.h"
@@ -72,6 +73,8 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Tokenize.h"
+#include "Battleground.h"
+#include "BattlegroundAV.h"
 #include "Player.h"
 #include "PlayerSettings.h"
 #include "PlayerbotAI.h"
@@ -80,6 +83,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
 #include "TofuAutonomousAlt.h"
+#include "TofuQuestReward.h"
 #include "World.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
@@ -104,7 +108,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.28";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.29";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -169,6 +173,8 @@ struct AutonomousAltConfig
     // Multibox: a real player's own altbots in his group copy his quests, training, and vendor visits.
     bool multiboxEnable = false;
     bool multiboxQuests = true;
+    bool multiboxAcceptFallback = false;  // alts still without a quest he accepted get it after AcceptFallbackSeconds
+    uint32 multiboxAcceptFallbackMs = 3000;
     bool multiboxTraining = true;
     bool multiboxVendor = true;
     uint32 multiboxAmmoTarget = 1000;
@@ -403,6 +409,10 @@ void LoadConfig()
 
     g_Config.multiboxEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Enable", false);
     g_Config.multiboxQuests = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Quests", true);
+    g_Config.multiboxAcceptFallback = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.AcceptFallback", false);
+    g_Config.multiboxAcceptFallbackMs =
+        std::clamp<uint32>(sConfigMgr->GetOption<uint32>("AutonomousAltBots.Multibox.AcceptFallbackSeconds", 3), 1, 60) *
+        IN_MILLISECONDS;
     g_Config.multiboxTraining = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Training", true);
     g_Config.multiboxVendor = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Vendor", true);
     g_Config.multiboxAmmoTarget = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Multibox.AmmoTarget", 1000);
@@ -448,6 +458,8 @@ void LoadConfig()
     settings.restockDurabilityPct = sConfigMgr->GetOption<float>("AutonomousAltBots.Hub.DurabilityPct", 25.0f);
     settings.multiboxEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Enable", false);
     settings.multiboxTraining = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Training", true);
+    settings.multiboxQuests = g_Config.multiboxQuests;
+    settings.multiboxAcceptFallbackMs = g_Config.multiboxAcceptFallback ? g_Config.multiboxAcceptFallbackMs : 0;
     settings.whisperEnable = sConfigMgr->GetOption<bool>("AutonomousAltBots.Whisper.Enable", false);
     settings.whisperMessage = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Whisper.Message",
                                                                  "I am an autonomous bot. I am not being piloted by any humans.");
@@ -2634,6 +2646,7 @@ void RescueStranded(Player* bot)
 
 enum class MultiboxEventType : uint8
 {
+    QuestAccepted,
     QuestRewarded,
     QuestAbandoned,
     TrainerOpened,
@@ -2647,7 +2660,7 @@ struct MultiboxEvent
     MultiboxEventType type;
     ObjectGuid main;
     uint32 id = 0;      // quest id
-    ObjectGuid npc{};   // trainer, vendor, or guild bank object
+    ObjectGuid npc{};   // trainer, vendor, or guild bank object; quests: the giver he accepted from or turned in to
     ObjectGuid alt{};   // ItemReceived: the alt that received the item
     ObjectGuid item{};  // ItemReceived: the item
 };
@@ -2661,6 +2674,49 @@ void QueueMultibox(MultiboxEvent const& event)
     std::lock_guard lock(g_MultiboxMutex);
     g_MultiboxEvents.push_back(event);
 }
+
+// Quest givers: the creature or object (or, for accepts, the item) a real player last accepted a quest from or turned
+// it in to, read from his CMSG_QUESTGIVER_ACCEPT_QUEST and CMSG_QUESTGIVER_CHOOSE_REWARD just before the core handles
+// them, and taken by the accept and complete hooks that the handler then fires. Any thread, so locked.
+enum class GiverKind : uint8
+{
+    Accept,
+    Reward
+};
+
+std::mutex g_GiverMutex;
+std::map<std::tuple<ObjectGuid, uint32, GiverKind>, ObjectGuid> g_QuestGivers;
+
+void NoteQuestGiver(ObjectGuid player, uint32 questId, GiverKind kind, ObjectGuid giver)
+{
+    std::lock_guard lock(g_GiverMutex);
+    if (g_QuestGivers.size() > 512)
+        g_QuestGivers.clear();  // handler refusals leave entries behind; a stale giver only costs one bot its scripts
+    g_QuestGivers[{ player, questId, kind }] = giver;
+}
+
+ObjectGuid TakeQuestGiver(ObjectGuid player, uint32 questId, GiverKind kind)
+{
+    std::lock_guard lock(g_GiverMutex);
+    auto it = g_QuestGivers.find({ player, questId, kind });
+    if (it == g_QuestGivers.end())
+        return ObjectGuid::Empty;
+    ObjectGuid const giver = it->second;
+    g_QuestGivers.erase(it);
+    return giver;
+}
+
+// Accept fallback: accepts waiting for Multibox.AcceptFallbackSeconds, so shares (Jamba) reach the alts first. World
+// thread only.
+struct PendingAccept
+{
+    ObjectGuid main;
+    uint32 questId = 0;
+    ObjectGuid giver;
+    uint32 startMs = 0;
+};
+
+std::vector<PendingAccept> g_PendingAccepts;
 
 // Gold keep amounts (table tofu_autoalt_gold_keep, set with .autoalt goldkeep; TofuSetup sends each character's Jamba
 // "Adjust Toon Money While Visiting The Guild Bank" setting). Commands may run on map threads, the guild bank step on
@@ -2782,25 +2838,11 @@ bool IsMultiboxMain(Player* player)
 }
 
 // The main's grouped altbots: every playerbot in his party or raid whose master he is, on any account (his own, or a
-// character added with .playerbots bot add from another account), that IsMultiboxAlt accepts (not a random bot).
+// character added with .playerbots bot add from another account), that IsMultiboxAlt accepts (not a random bot). The
+// set lives in the playerbots fork so the quest tally of mod-tofubots-adjustments counts exactly these bots.
 std::vector<Player*> MultiboxAltsOf(Player* main)
 {
-    std::vector<Player*> alts;
-    Group* group = main->GetGroup();
-    if (!group)
-        return alts;
-
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-        if (!member || member == main || !member->IsInWorld() || !IsPlayerbot(member) || !member->GetSession())
-            continue;
-
-        PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
-        if (memberAI && memberAI->GetMaster() == main && TofuAutonomousAlt::IsMultiboxAlt(member))
-            alts.push_back(member);
-    }
-    return alts;
+    return TofuAutonomousAlt::MultiboxAltsOf(main);
 }
 
 ItemUsage UsageFor(Player* alt, uint32 itemId)
@@ -2861,51 +2903,6 @@ float RewardUpgradeGain(Player* alt, PlayerbotAI* altAI, StatsWeightCalculator& 
 
     float const gain = calculator.CalculateItem(proto->ItemId, randomPropertyId) - std::max(worn, 0.0f);
     return gain > 0.0f ? gain : 0.0f;
-}
-
-// The reward choice: the biggest stat improvement for this alt, else the one that sells for most.
-uint32 PickQuestReward(Player* alt, Quest const* quest, bool& upgrade)
-{
-    upgrade = false;
-    uint32 const choices = quest->GetRewChoiceItemsCount();
-    if (!choices)
-        return 0;
-
-    PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
-    StatsWeightCalculator calculator(alt);
-    int32 bestUpgrade = -1;
-    float bestGain = 0.0f;
-    int32 bestValue = -1;
-    uint32 bestPrice = 0;
-
-    for (uint32 i = 0; i < QUEST_REWARD_CHOICES_COUNT; ++i)
-    {
-        uint32 const itemId = quest->RewardChoiceItemId[i];
-        ItemTemplate const* proto = itemId ? sObjectMgr->GetItemTemplate(itemId) : nullptr;
-        if (!proto)
-            continue;
-
-        float const gain = altAI ? RewardUpgradeGain(alt, altAI, calculator, proto) : 0.0f;
-        if (gain > bestGain)
-        {
-            bestUpgrade = static_cast<int32>(i);
-            bestGain = gain;
-        }
-
-        uint32 const price = proto->SellPrice * std::max<uint32>(quest->RewardChoiceItemCount[i], 1);
-        if (bestValue < 0 || price > bestPrice)
-        {
-            bestValue = static_cast<int32>(i);
-            bestPrice = price;
-        }
-    }
-
-    if (bestUpgrade >= 0)
-    {
-        upgrade = true;
-        return static_cast<uint32>(bestUpgrade);
-    }
-    return bestValue >= 0 ? static_cast<uint32>(bestValue) : 0;
 }
 
 // Multibox.Gear: gear an alt may put on is soulbound (worn before, bind on pickup, quest and dungeon gear, account-bound)
@@ -3031,7 +3028,37 @@ std::unordered_map<uint32, uint32> ConsumableExcess(Player* alt)
     return excess;
 }
 
-void MultiboxRewardQuest(Player* main, Quest const* quest)
+// The quest giver an alt deals with: the creature or object the main used, when it is on the alt's map and still
+// offers or takes that quest; else none.
+Object* AltQuestGiver(Player* alt, ObjectGuid giverGuid, uint32 questId, bool forReward)
+{
+    if (!giverGuid || !(giverGuid.IsAnyTypeCreature() || giverGuid.IsGameObject()))
+        return nullptr;
+    Object* giver = ObjectAccessor::GetObjectByTypeMask(*alt, giverGuid, TYPEMASK_UNIT | TYPEMASK_GAMEOBJECT);
+    if (!giver)
+        return nullptr;
+    return (forReward ? giver->hasInvolvedQuest(questId) : giver->hasQuest(questId)) ? giver : nullptr;
+}
+
+// The reward spell the core casts from the giver creature: with no giver on the alt's map (the alt stands in as the
+// giver) RewardQuest casts nothing, so the alt casts it on itself, as the core does for spells a giver never casts.
+void CastRewardSpellWithoutGiver(Player* alt, Quest const* quest)
+{
+    int32 const spellId = quest->GetRewSpellCast() > 0 ? quest->GetRewSpellCast() : quest->GetRewSpell();
+    if (spellId <= 0)
+        return;
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+    if (!spellInfo || spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL) || spellInfo->HasEffect(SPELL_EFFECT_CREATE_ITEM) ||
+        spellInfo->IsSelfCast())
+        return;  // RewardQuest already cast these on the alt
+    alt->CastSpell(alt, spellId, true);
+}
+
+// Multibox turn-in: when the main is rewarded, each alt with the quest in its log is completed and rewarded as
+// WorldSession::HandleQuestgiverChooseRewardOpcode would reward it at that giver (no walk, no range check): the same
+// RewardQuest (XP, gold, reputation, items, spells, titles, mail, achievement and statistic criteria), the Alterac
+// Valley hook, and the giver's quest reward scripts. Its reward choice is TofuQuestReward's, as for every bot turn-in.
+void MultiboxRewardQuest(Player* main, Quest const* quest, ObjectGuid giverGuid)
 {
     uint32 const questId = quest->GetQuestId();
     for (Player* alt : MultiboxAltsOf(main))
@@ -3041,7 +3068,9 @@ void MultiboxRewardQuest(Player* main, Quest const* quest)
             continue;
 
         PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
-        std::string const questName = quest->GetTitle();
+        if (!altAI)
+            continue;
+        std::string const questName = ChatHelper::FormatQuest(quest);
 
         if (quest->GetRewOrReqMoney() < 0 && !alt->HasEnoughMoney(-quest->GetRewOrReqMoney()))
         {
@@ -3051,7 +3080,7 @@ void MultiboxRewardQuest(Player* main, Quest const* quest)
         }
 
         bool upgrade = false;
-        uint32 const choice = PickQuestReward(alt, quest, upgrade);
+        uint32 const choice = TofuQuestReward::Pick(alt, altAI, quest, upgrade);
         bool room = quest->GetRewChoiceItemsCount() == 0 ||
                     HasRoomFor(alt, quest->RewardChoiceItemId[choice], quest->RewardChoiceItemCount[choice]);
         for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
@@ -3062,49 +3091,159 @@ void MultiboxRewardQuest(Player* main, Quest const* quest)
             continue;
         }
 
+        // His kill, item, and exploration credit counts for the alt (it may never have been near).
         QuestStatus const status = alt->GetQuestStatus(questId);
         if (status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_FAILED)
             alt->CompleteQuest(questId);
 
-        // The alt itself stands in for the quest giver (its own spells are cast on itself; mail comes from it).
-        alt->RewardQuest(quest, choice, alt, false);
-
-        // Wear the rewards that raise its stats now (the chosen item and any fixed reward items), not at the next
-        // gear check, which also holds each class to one armor type and wants 10% better.
-        StatsWeightCalculator calculator(alt);
-        auto wearIfBetter = [&](ItemTemplate const* proto)
+        if (!alt->CanRewardQuest(quest, choice, false))
         {
-            if (!proto || RewardUpgradeGain(alt, altAI, calculator, proto) <= 0.0f)
-                return false;
-            EquipAction(altAI).EquipItems({ proto->ItemId });
+            altAI->TellMaster("I cannot complete " + questName + " yet.");
+            continue;
+        }
+
+        Object* giver = AltQuestGiver(alt, giverGuid, questId, true);
+        alt->RewardQuest(quest, choice, giver ? giver : alt, false);
+        if (!giver)
+            CastRewardSpellWithoutGiver(alt, quest);
+
+        if (Battleground* bg = alt->GetBattleground())
+            if (bg->GetBgTypeID(true) == BATTLEGROUND_AV)
+                bg->ToBattlegroundAV()->HandleQuestComplete(questId, alt);
+
+        if (giver)
+        {
+            if (Creature* creature = giver->ToCreature())
+            {
+                if (!sScriptMgr->OnQuestReward(alt, creature, quest, choice))
+                    creature->AI()->sQuestReward(alt, quest, choice);
+            }
+            else if (GameObject* object = giver->ToGameObject())
+            {
+                if (!sScriptMgr->OnQuestReward(alt, object, quest, choice))
+                    object->AI()->QuestReward(alt, quest, choice);
+            }
+        }
+
+        auto isWorn = [&](uint32 itemId)
+        {
             for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
             {
                 Item* worn = alt->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-                if (worn && worn->GetEntry() == proto->ItemId)
+                if (worn && worn->GetEntry() == itemId)
                     return true;
             }
             return false;
         };
 
+        // The chosen item goes on when TofuQuestReward found it an upgrade; fixed reward items when they raise its
+        // stats (the gear-on-receipt test).
         uint32 const chosenItem = quest->GetRewChoiceItemsCount() ? quest->RewardChoiceItemId[choice] : 0;
         ItemTemplate const* chosenProto = chosenItem ? sObjectMgr->GetItemTemplate(chosenItem) : nullptr;
-        bool const chosenWorn = upgrade && wearIfBetter(chosenProto);
+        if (upgrade)
+            TofuQuestReward::EquipPicked(altAI, quest, choice);
+        bool const chosenWorn = upgrade && chosenProto && isWorn(chosenItem);
 
-        std::string message = "Turned in " + ChatHelper::FormatQuest(quest);
+        std::string message = "Turned in " + questName;
         if (chosenProto)
             message += ", took " + ChatHelper::FormatItem(chosenProto) + (chosenWorn ? " and equipped it" : "");
+        StatsWeightCalculator calculator(alt);
         for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
         {
             ItemTemplate const* fixed =
                 quest->RewardItemId[i] ? sObjectMgr->GetItemTemplate(quest->RewardItemId[i]) : nullptr;
-            if (fixed && wearIfBetter(fixed))
+            if (!fixed || RewardUpgradeGain(alt, altAI, calculator, fixed) <= 0.0f)
+                continue;
+            EquipAction(altAI).EquipItems({ fixed->ItemId });
+            if (isWorn(fixed->ItemId))
                 message += ", equipped " + ChatHelper::FormatItem(fixed);
         }
         altAI->TellMaster(message + ".");
 
         if (g_Config.verboseLogging)
-            LOG_INFO("module", "mod-autonomous-altbots: multibox {} completed quest {} with {}", alt->GetName(),
-                     questId, main->GetName());
+            LOG_INFO("module", "mod-autonomous-altbots: multibox {} completed quest {} with {} (giver {})",
+                     alt->GetName(), questId, main->GetName(), giver ? giverGuid.ToString() : "none on its map");
+    }
+}
+
+// A quest an item starts and that needs that item to be turned in comes with the item (as the playerbots fork's share
+// accept gives it). The main's own item is never touched.
+void GiveQuestStarterItem(Player* alt, Quest const* quest)
+{
+    static std::unordered_map<uint32, uint32> starters;  // quest id -> item; world thread only
+    static bool built = false;
+    if (!built)
+    {
+        for (auto const& [itemId, proto] : *sObjectMgr->GetItemTemplateStore())
+            if (proto.StartQuest)
+                starters.emplace(proto.StartQuest, itemId);
+        built = true;
+    }
+
+    auto it = starters.find(quest->GetQuestId());
+    if (it == starters.end() || alt->HasItemCount(it->second, 1, true))
+        return;
+    for (uint32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+        if (quest->RequiredItemId[i] == it->second)
+        {
+            alt->StoreNewItemInBestSlots(it->second, std::max<uint32>(quest->RequiredItemCount[i], 1));
+            return;
+        }
+}
+
+// Multibox accept fallback: AcceptFallbackSeconds after the main accepted, each alt still without the quest (no share
+// reached it) accepts it as WorldSession::HandleQuestgiverAcceptQuestOpcode would at his giver (no walk, no range
+// check): AddQuestAndCheckCompletion with that giver, so the giver's accept scripts run, then the quest's source spell.
+// With the giver not on its map the quest is added as a share would add it. Bots that cannot take it stay silent (the
+// quest tally names them and says why).
+void MultiboxAcceptQuest(Player* main, Quest const* quest, ObjectGuid giverGuid)
+{
+    uint32 const questId = quest->GetQuestId();
+    if (main->GetQuestStatus(questId) == QUEST_STATUS_NONE)
+        return;  // he abandoned it in the meantime
+
+    for (Player* alt : MultiboxAltsOf(main))
+    {
+        if (alt->GetQuestStatus(questId) != QUEST_STATUS_NONE || quest->IsAutoComplete())
+            continue;
+        if (!alt->CanTakeQuest(quest, false) || !alt->CanAddQuest(quest, false))
+            continue;
+
+        Object* giver = AltQuestGiver(alt, giverGuid, questId, false);
+        alt->AddQuestAndCheckCompletion(quest, giver);
+        if (alt->GetQuestStatus(questId) == QUEST_STATUS_NONE)
+            continue;
+        GiveQuestStarterItem(alt, quest);
+        if (quest->GetSrcSpell() > 0)
+            alt->CastSpell(alt, quest->GetSrcSpell(), true);
+
+        if (PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt))
+            altAI->TellMaster("Accepted " + ChatHelper::FormatQuest(quest) + " (synced with you).");
+        if (g_Config.verboseLogging)
+            LOG_INFO("module", "mod-autonomous-altbots: multibox {} accepted quest {} with {} (giver {})",
+                     alt->GetName(), questId, main->GetName(), giver ? giverGuid.ToString() : "none on its map");
+    }
+}
+
+void ProcessPendingAccepts()
+{
+    if (g_PendingAccepts.empty())
+        return;
+    uint32 const now = getMSTime();
+    std::vector<PendingAccept> due;
+    std::erase_if(g_PendingAccepts, [&](PendingAccept const& pending)
+    {
+        if (getMSTimeDiff(pending.startMs, now) < g_Config.multiboxAcceptFallbackMs)
+            return false;
+        due.push_back(pending);
+        return true;
+    });
+    for (PendingAccept const& pending : due)
+    {
+        Player* main = ObjectAccessor::FindPlayer(pending.main);
+        Quest const* quest = sObjectMgr->GetQuestTemplate(pending.questId);
+        if (quest && IsMultiboxMain(main) && main->IsInWorld())
+            MultiboxAcceptQuest(main, quest, pending.giver);
     }
 }
 
@@ -3447,6 +3586,7 @@ void ProcessMultibox()
         std::lock_guard lock(g_MultiboxMutex);
         events.swap(g_MultiboxEvents);
     }
+    ProcessPendingAccepts();
 
     for (MultiboxEvent const& event : events)
     {
@@ -3456,9 +3596,12 @@ void ProcessMultibox()
 
         switch (event.type)
         {
+            case MultiboxEventType::QuestAccepted:
+                g_PendingAccepts.push_back({ event.main, event.id, event.npc, getMSTime() });
+                break;
             case MultiboxEventType::QuestRewarded:
                 if (Quest const* quest = sObjectMgr->GetQuestTemplate(event.id))
-                    MultiboxRewardQuest(main, quest);
+                    MultiboxRewardQuest(main, quest, event.npc);
                 break;
             case MultiboxEventType::QuestAbandoned:
                 MultiboxAbandonQuest(main, event.id);
@@ -3502,6 +3645,19 @@ public:
     // Any thread: notes that a real player opened the guild bank (CMSG_GUILD_BANKER_ACTIVATE: bank guid, full update).
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
+        // The giver of a quest he accepts or turns in (guid, quest id, ...), for the multibox quest steps.
+        uint16 const opcode = packet.GetOpcode();
+        if ((opcode == CMSG_QUESTGIVER_ACCEPT_QUEST || opcode == CMSG_QUESTGIVER_CHOOSE_REWARD) &&
+            g_Config.multiboxEnable && g_Config.multiboxQuests && packet.size() >= sizeof(uint64) + sizeof(uint32))
+        {
+            Player* player = session ? session->GetPlayer() : nullptr;
+            if (IsMultiboxMain(player))
+                NoteQuestGiver(player->GetGUID(), packet.read<uint32>(sizeof(uint64)),
+                               opcode == CMSG_QUESTGIVER_ACCEPT_QUEST ? GiverKind::Accept : GiverKind::Reward,
+                               ObjectGuid(packet.read<uint64>(0)));
+            return true;
+        }
+
         if (packet.GetOpcode() != CMSG_GUILD_BANKER_ACTIVATE || !g_Config.multiboxEnable ||
             !g_Config.multiboxGuildBank || packet.size() < sizeof(uint64))
             return true;
@@ -3755,6 +3911,7 @@ public:
         : PlayerScript("AutonomousAltBotsPlayerScript",
                        { PLAYERHOOK_ON_PLAYER_JUST_DIED, PLAYERHOOK_CAN_GROUP_INVITE, PLAYERHOOK_ON_DELETE_FROM_DB,
                          PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST, PLAYERHOOK_ON_QUEST_ABANDON, PLAYERHOOK_ON_LOGIN,
+                         PLAYERHOOK_ON_PLAYER_QUEST_ACCEPT,
                          PLAYERHOOK_ON_SAVE, PLAYERHOOK_ON_LOOT_ITEM, PLAYERHOOK_ON_QUEST_REWARD_ITEM,
                          PLAYERHOOK_ON_GROUP_ROLL_REWARD_ITEM, PLAYERHOOK_CAN_EQUIP_ITEM, PLAYERHOOK_ON_PVP_KILL })
     {
@@ -3781,7 +3938,18 @@ public:
     void OnPlayerCompleteQuest(Player* player, Quest const* quest) override
     {
         if (g_Config.multiboxQuests && quest && IsMultiboxMain(player))
-            QueueMultibox({ MultiboxEventType::QuestRewarded, player->GetGUID(), quest->GetQuestId(), {} });
+            QueueMultibox({ MultiboxEventType::QuestRewarded, player->GetGUID(), quest->GetQuestId(),
+                            TakeQuestGiver(player->GetGUID(), quest->GetQuestId(), GiverKind::Reward) });
+    }
+
+    // Any accept of his (a giver, an item, a share); also fires for bots, which are not mains.
+    void OnPlayerQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (!g_Config.multiboxQuests || !quest || !IsMultiboxMain(player))
+            return;
+        ObjectGuid const giver = TakeQuestGiver(player->GetGUID(), quest->GetQuestId(), GiverKind::Accept);
+        if (g_Config.multiboxAcceptFallback)
+            QueueMultibox({ MultiboxEventType::QuestAccepted, player->GetGUID(), quest->GetQuestId(), giver });
     }
 
     void OnPlayerQuestAbandon(Player* player, uint32 questId) override

@@ -3,6 +3,24 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.29] - 2026-12-16 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- Multibox accept fallback (`Multibox.AcceptFallback`, off by default; `Multibox.AcceptFallbackSeconds`, 3): after the main accepts a quest, every multibox bot that still lacks it (no share reached it) and can take it gets it, through `AddQuestAndCheckCompletion` with his quest giver when that is on its map (the giver's accept scripts run), then the quest's source spell and, for an item-started quest that needs its item, the starter item. Moved here from mod-tofubots-adjustments' `QuestTally.MirrorAccept`.
+
+### Changed
+
+- Multibox turn-ins reward each bot as `HandleQuestgiverChooseRewardOpcode` would at the main's quest giver (read from his `CMSG_QUESTGIVER_CHOOSE_REWARD`): `RewardQuest` with that giver when it is on the bot's map, the Alterac Valley hook, and the giver's quest reward scripts; `CanRewardQuest` is checked first.
+- The reward choice is the playerbots fork's `TofuQuestReward::Pick` (spec-weighted, two-handers against main hand plus off-hand), the same as every other bot turn-in; `PickQuestReward` is gone.
+- `MultiboxAltsOf` is the playerbots fork's `TofuAutonomousAlt::MultiboxAltsOf`, which the quest tally also counts.
+- With `Multibox.Quests` on, the playerbots fork's stock quest actions ignore the main's quest-giver packets for these bots, so the multibox turn-in and accept fallback are their only automatic quest paths (shares and whisper commands still work).
+
+### Fixed
+
+- Bots turned in a quest as soon as the main opened the quest giver (stock `talk to quest giver` with `Playerbots.SyncQuestWithPlayer`, at any distance), before his own reward, so the quest tally counted them as not having had the quest.
+- A quest reward spell the giver casts (`RewardSpellCast`, `RewardSpell`) was never cast on multibox bots, because the bot stood in as the giver; the giver now casts it when it is on the bot's map, else the bot casts it on itself.
+
 ## [1.0.1-tofu.28] - 2026-12-16 (Tofu Worldview fork, branch tofu)
 
 ### Added

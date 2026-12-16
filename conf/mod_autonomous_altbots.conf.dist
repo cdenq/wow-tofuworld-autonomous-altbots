@@ -194,11 +194,19 @@ AutonomousAltBots.Hearth.RebindDistance = 1000
 AutonomousAltBots.Hearth.MaxInnDistance = 1500
 
 # Multibox: a real player's altbots in his party or raid (every playerbot whose master he is, on any account, enrolled or
-# not; never random bots) follow his turn-ins. Bots get his quests by sharing (for example Jamba's auto-share; the
-# playerbots fork accepts shares and gives the starter item of an item-started quest). When he is rewarded for a quest, each bot that has it in its log is completed and rewarded at
-# once, with no looting or travel, takes the biggest upgrade for itself (else the choice that sells for most), equips an
-# upgrade, and whispers what it turned in and took. Quests he abandons are abandoned. Never buys gear.
-#   Quests        - turn-ins and abandons
+# not; never random bots) follow his quests. Bots get his quests by sharing (for example Jamba's auto-share; the
+# playerbots fork accepts shares and gives the starter item of an item-started quest), and with AcceptFallback the
+# server gives the quest to every bot still without it a few seconds after he accepted. When he is rewarded for a quest,
+# each bot that has it in its log is completed and rewarded at once, from any distance, exactly as if it had turned it
+# in at his quest giver (XP, gold, reputation, items, spells, titles, achievements and statistics, and the giver's
+# scripts when the giver is on its map), takes the biggest upgrade for its spec (else the choice that sells for most),
+# equips an upgrade, and says what it turned in and took. Quests he abandons are abandoned. Never buys gear.
+#   Quests        - accepts (fallback), turn-ins, and abandons; while on, these bots no longer accept or turn in
+#                   anything on their own when he talks to a quest giver (shares and whisper commands still work)
+#   AcceptFallback - 1 = AcceptFallbackSeconds after he accepts a quest, every bot that still lacks it and can take it
+#                   gets it, as if it had accepted at his quest giver (the giver's accept scripts run when the giver is
+#                   on its map); 0 = bots get quests only by sharing
+#   AcceptFallbackSeconds - how long shares get to reach the bots first (1 to 60)
 #   Training      - class spells at level-up and at a class trainer he opens; profession ranks at a profession trainer
 #                   he opens, only for professions the bot already has (Self Crafted bots learn their class list)
 #   Vendor        - at a vendor he opens: sell grays, and weapons and armor that are soulbound or white quality and
@@ -229,6 +237,8 @@ AutonomousAltBots.Hearth.MaxInnDistance = 1500
 # Bots whisper him when they lack gold, bag space, quest log room, or guild bank room or rights.
 AutonomousAltBots.Multibox.Enable = 0
 AutonomousAltBots.Multibox.Quests = 1
+AutonomousAltBots.Multibox.AcceptFallback = 0
+AutonomousAltBots.Multibox.AcceptFallbackSeconds = 3
 AutonomousAltBots.Multibox.Training = 1
 AutonomousAltBots.Multibox.Vendor = 1
 AutonomousAltBots.Multibox.AmmoTarget = 1000
