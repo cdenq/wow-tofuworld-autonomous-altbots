@@ -104,7 +104,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.26";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.27";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -2855,7 +2855,7 @@ std::vector<Item*> BagItems(Player* alt)
     return items;
 }
 
-// Reagents used by the class spells the alt knows.
+// Reagents used by the class spells the alt knows, at the highest rank it knows of each (old ranks of Rebirth or Gift of the Wild stay active in the spell map, so their reagents would count too).
 std::unordered_set<uint32> ClassReagents(Player* alt)
 {
     std::unordered_set<uint32> reagents;
@@ -2868,7 +2868,7 @@ std::unordered_set<uint32> ClassReagents(Player* alt)
         if (!playerSpell || playerSpell->State == PLAYERSPELL_REMOVED || !playerSpell->Active)
             continue;
         SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
-        if (!info || info->SpellFamilyName != classEntry->spellfamily)
+        if (!info || info->SpellFamilyName != classEntry->spellfamily || TofuAutonomousAlt::IsSupersededRank(alt, info))
             continue;
         for (int32 reagent : info->Reagent)
             if (reagent > 0)

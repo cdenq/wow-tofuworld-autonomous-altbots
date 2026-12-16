@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.27] - 2026-12-16 (Tofu Worldview fork, branch tofu)
+
+### Fixed
+
+- Class reagents count only for the highest rank of a spell the alt knows (playerbots fork `TofuAutonomousAlt::IsSupersededRank`). Spells that stack with their ranks, such as Rebirth and Gift of the Wild, keep every old rank active, so a druid bought, kept, and went to the hub for the reagents of every rank (Wild Berries, Maple Seed, and so on); a level 80 druid now needs only Wild Spineleaf and Starleaf Seed. This covers vendor buying and the hub reagent need (playerbots fork) and `ClassReagents` here (the multibox vendor top-up and the guild bank keep list). Old-rank reagents already in the bags are sold at the next vendor visit or deposited at the guild bank.
+
 ## [1.0.1-tofu.26] - 2026-12-15 (Tofu Worldview fork, branch tofu)
 
 ### Added
