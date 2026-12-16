@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.30] - 2026-12-16 (Tofu Worldview fork, branch tofu)
+
+### Fixed
+
+- Multibox turn-ins of quests that ask to bring items (Shredder Parts for Making Repairs, an item held for The Edge of Winter): the turn-in marked the quest complete but the core's `CanRewardQuest` also needs the required items in the bags, so every bot that had not looted them said "I cannot complete <quest> yet." and kept the quest. A bot short of a required item now gets the missing count just before its turn-in (`GiveRequiredQuestItems`), and `RewardQuest` takes it as usual; with no bag room for it the bot says so and keeps the quest.
+
+### Changed
+
+- A bot that cannot turn in a quest the main turned in names the reason (`RepeatBlocker`, `TurnInBlocker`): already turned in today, this week, this month, this season, or for good; the daily quest limit; a quest log that does not show it complete; a missing item; gold; full bags. The quest stays in its log in every case. The repeat checks run before any item is given.
+
 ## [1.0.1-tofu.29] - 2026-12-16 (Tofu Worldview fork, branch tofu)
 
 ### Added

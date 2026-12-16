@@ -108,7 +108,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.29";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.30";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -3054,6 +3054,86 @@ void CastRewardSpellWithoutGiver(Player* alt, Quest const* quest)
     alt->CastSpell(alt, spellId, true);
 }
 
+// Why an alt may not be rewarded for a repeatable quest now (the core's SatisfyQuestDay, Week, Month, and Seasonal,
+// and an already rewarded quest), as a line for the master; empty when none applies.
+std::string RepeatBlocker(Player* alt, Quest const* quest)
+{
+    std::string const questName = ChatHelper::FormatQuest(quest);
+    if (!alt->SatisfyQuestDay(quest, false))
+    {
+        if (alt->IsDailyQuestDone(quest->GetQuestId()))
+            return "I already turned in " + questName + " today.";
+        return "I reached the daily quest limit, so I could not complete " + questName + ".";
+    }
+    if (!alt->SatisfyQuestWeek(quest, false))
+        return "I already turned in " + questName + " this week.";
+    if (!alt->SatisfyQuestMonth(quest, false))
+        return "I already turned in " + questName + " this month.";
+    if (!alt->SatisfyQuestSeasonal(quest, false))
+        return "I already turned in " + questName + " this season.";
+    if (alt->GetQuestRewardStatus(quest->GetQuestId()))
+        return "I already turned in " + questName + ".";
+    return {};
+}
+
+// The items a quest asks to bring (RequiredItemId) that the alt lacks are created in its bags, so the core's
+// CanRewardQuest finds them and RewardQuest takes them, as when the main's credit counts for the alt. Returns the line
+// for the master when it has no room for one; empty when every item is there.
+std::string GiveRequiredQuestItems(Player* alt, Quest const* quest)
+{
+    for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+    {
+        uint32 const itemId = quest->RequiredItemId[i];
+        uint32 const needed = quest->RequiredItemCount[i];
+        if (!itemId || !needed)
+            continue;
+        uint32 const held = alt->GetItemCount(itemId, false);
+        if (held >= needed)
+            continue;
+
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+        if (!proto)
+            continue;
+        std::string const itemName = ChatHelper::FormatItem(proto);
+        ItemPosCountVec dest;
+        if (alt->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, needed - held) != EQUIP_ERR_OK ||
+            !alt->StoreNewItem(dest, itemId, true))
+            return "My bags have no room for " + itemName + ", which " + ChatHelper::FormatQuest(quest) +
+                   " needs, so I could not complete it.";
+
+        if (g_Config.verboseLogging)
+            LOG_INFO("module", "mod-autonomous-altbots: multibox {} was given {} x{} for quest {}", alt->GetName(),
+                     itemId, needed - held, quest->GetQuestId());
+    }
+    return {};
+}
+
+// Why CanRewardQuest refused the alt, checked in the core's order, as a line for the master.
+std::string TurnInBlocker(Player* alt, Quest const* quest, uint32 choice)
+{
+    std::string const questName = ChatHelper::FormatQuest(quest);
+    if (std::string const repeat = RepeatBlocker(alt, quest); !repeat.empty())
+        return repeat;
+    if (alt->GetQuestStatus(quest->GetQuestId()) != QUEST_STATUS_COMPLETE && !quest->IsAutoComplete())
+        return "My quest log does not show " + questName + " as complete, so I could not turn it in.";
+    for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+    {
+        uint32 const itemId = quest->RequiredItemId[i];
+        if (itemId && quest->RequiredItemCount[i] && alt->GetItemCount(itemId, false) < quest->RequiredItemCount[i])
+            if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId))
+                return "I do not have " + ChatHelper::FormatItem(proto) + " for " + questName + ".";
+    }
+    if (quest->GetRewOrReqMoney() < 0 && !alt->HasEnoughMoney(-quest->GetRewOrReqMoney()))
+        return "I need " + ChatHelper::formatMoney(-quest->GetRewOrReqMoney()) + " to complete " + questName + ".";
+    bool room = quest->GetRewChoiceItemsCount() == 0 ||
+                HasRoomFor(alt, quest->RewardChoiceItemId[choice], quest->RewardChoiceItemCount[choice]);
+    for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
+        room = room && HasRoomFor(alt, quest->RewardItemId[i], quest->RewardItemIdCount[i]);
+    if (!room)
+        return "My bags are full, so I could not complete " + questName + ".";
+    return "I cannot complete " + questName + " yet.";
+}
+
 // Multibox turn-in: when the main is rewarded, each alt with the quest in its log is completed and rewarded as
 // WorldSession::HandleQuestgiverChooseRewardOpcode would reward it at that giver (no walk, no range check): the same
 // RewardQuest (XP, gold, reputation, items, spells, titles, mail, achievement and statistic criteria), the Alterac
@@ -3091,14 +3171,27 @@ void MultiboxRewardQuest(Player* main, Quest const* quest, ObjectGuid giverGuid)
             continue;
         }
 
-        // His kill, item, and exploration credit counts for the alt (it may never have been near).
+        // A daily done today (or the daily limit), a weekly done this week, and the like: say so before giving anything.
+        if (std::string const repeat = RepeatBlocker(alt, quest); !repeat.empty())
+        {
+            altAI->TellMaster(repeat);
+            continue;
+        }
+
+        // His kill, item, and exploration credit counts for the alt (it may never have been near): the quest is marked
+        // complete, and the items it asks to bring are given, so RewardQuest takes them as at a normal turn-in.
+        if (std::string const blocker = GiveRequiredQuestItems(alt, quest); !blocker.empty())
+        {
+            altAI->TellMaster(blocker);
+            continue;
+        }
         QuestStatus const status = alt->GetQuestStatus(questId);
         if (status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_FAILED)
             alt->CompleteQuest(questId);
 
         if (!alt->CanRewardQuest(quest, choice, false))
         {
-            altAI->TellMaster("I cannot complete " + questName + " yet.");
+            altAI->TellMaster(TurnInBlocker(alt, quest, choice));
             continue;
         }
 
