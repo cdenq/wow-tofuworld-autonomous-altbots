@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.31] - 2026-12-17 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- Bot services for other modules (needs playerbots fork `TofuAutonomousAlt::SetBotServices`): at startup the module registers its multibox sale (`SellJunkFor`: grays, soulbound or white gear the bot cannot use or would not wear, usable consumables above `Multibox.ConsumableKeep`) and its guild bank deposit (`GuildBankDepositFor`: the multibox keep rules and `Multibox.GuildBankTabs`, then the gold step with `Multibox.GuildBankGold`) for one bot at a vendor or guild bank it can interact with. mod-tofubots-adjustments' fishing uses them after a bot stops fishing. The bot deposits into its own guild's bank ("I am not in a guild, so I cannot use the guild bank." without one).
+
+### Changed
+
+- `MultiboxVendor` and `MultiboxGuildBank` call the same per-bot steps; what a bot sells, keeps, and deposits when the main opens a vendor or guild bank is unchanged.
+
 ## [1.0.1-tofu.30] - 2026-12-16 (Tofu Worldview fork, branch tofu)
 
 ### Fixed

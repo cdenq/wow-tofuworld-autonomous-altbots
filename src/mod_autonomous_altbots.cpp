@@ -108,7 +108,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.30";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.31";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -3419,6 +3419,60 @@ uint32 MultiboxBuy(Player* alt, VendorItem const* vendorItem, ItemTemplate const
     return bought;
 }
 
+// The multibox sale for one bot: grays, and weapons and armor that are soulbound or white quality and that it cannot
+// use or that are no upgrade over what it wears, then usable consumables beyond ConsumableKeep of each. `sold` counts
+// the items and `money` the copper (both added to).
+void SellJunkFor(Player* alt, uint32& sold, uint32& money)
+{
+    // Sell grays, and weapons and armor that are soulbound or white quality and that it cannot use or that are no
+    // upgrade over what it wears. Unbound green-or-better gear is kept for the guild bank.
+    std::vector<Item*> toSell;
+    for (Item* item : BagItems(alt))
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        // Kept items and profession tools (IsProfessionTool) are never sold.
+        if (TofuAutonomousAlt::IsKeptItem(proto->ItemId))
+            continue;
+        if (IsProfessionTool(proto))
+            continue;
+        if (!proto->SellPrice || proto->Class == ITEM_CLASS_QUEST)
+            continue;
+        if (proto->Quality == ITEM_QUALITY_POOR)
+        {
+            toSell.push_back(item);
+            continue;
+        }
+        bool const gear = (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR) &&
+                          proto->InventoryType != INVTYPE_BODY && proto->InventoryType != INVTYPE_TABARD;
+        if (!gear || (!item->IsSoulBound() && proto->Quality != ITEM_QUALITY_NORMAL))
+            continue;
+        ItemUsage const usage = UsageFor(alt, proto->ItemId);
+        if (alt->CanUseItem(proto) != EQUIP_ERR_OK || (usage != ITEM_USAGE_EQUIP && usage != ITEM_USAGE_REPLACE))
+            toSell.push_back(item);
+    }
+
+    for (Item* item : toSell)
+    {
+        uint32 const price = item->GetTemplate()->SellPrice * item->GetCount();
+        sold += item->GetCount();
+        money += price;
+        alt->ModifyMoney(static_cast<int32>(price));
+        alt->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
+    }
+
+    // Sell usable consumables beyond ConsumableKeep of each (those with no sell price wait for the guild bank).
+    for (auto const& [itemId, extra] : ConsumableExcess(alt))
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+        if (!proto || !proto->SellPrice)
+            continue;
+        alt->DestroyItemCount(itemId, extra, true);
+        alt->ModifyMoney(static_cast<int32>(proto->SellPrice * extra));
+        sold += extra;
+        money += proto->SellPrice * extra;
+    }
+}
+
 void MultiboxVendor(Player* main, Creature* npc)
 {
     uint32 const currentList = main->GetSession()->GetCurrentVendor();
@@ -3430,48 +3484,9 @@ void MultiboxVendor(Player* main, Creature* npc)
         PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
         bool broke = false;
 
-        // Sell grays, and weapons and armor that are soulbound or white quality and that it cannot use or that are no
-        // upgrade over what it wears. Unbound green-or-better gear is kept for the guild bank.
-        std::vector<Item*> toSell;
-        for (Item* item : BagItems(alt))
-        {
-            ItemTemplate const* proto = item->GetTemplate();
-            // Kept items and profession tools (IsProfessionTool) are never sold.
-            if (TofuAutonomousAlt::IsKeptItem(proto->ItemId))
-                continue;
-            if (IsProfessionTool(proto))
-                continue;
-            if (!proto->SellPrice || proto->Class == ITEM_CLASS_QUEST)
-                continue;
-            if (proto->Quality == ITEM_QUALITY_POOR)
-            {
-                toSell.push_back(item);
-                continue;
-            }
-            bool const gear = (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR) &&
-                              proto->InventoryType != INVTYPE_BODY && proto->InventoryType != INVTYPE_TABARD;
-            if (!gear || (!item->IsSoulBound() && proto->Quality != ITEM_QUALITY_NORMAL))
-                continue;
-            ItemUsage const usage = UsageFor(alt, proto->ItemId);
-            if (alt->CanUseItem(proto) != EQUIP_ERR_OK || (usage != ITEM_USAGE_EQUIP && usage != ITEM_USAGE_REPLACE))
-                toSell.push_back(item);
-        }
-
-        for (Item* item : toSell)
-        {
-            alt->ModifyMoney(static_cast<int32>(item->GetTemplate()->SellPrice * item->GetCount()));
-            alt->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
-        }
-
-        // Sell usable consumables beyond ConsumableKeep of each (those with no sell price wait for the guild bank).
-        for (auto const& [itemId, extra] : ConsumableExcess(alt))
-        {
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
-            if (!proto || !proto->SellPrice)
-                continue;
-            alt->DestroyItemCount(itemId, extra, true);
-            alt->ModifyMoney(static_cast<int32>(proto->SellPrice * extra));
-        }
+        uint32 sold = 0;
+        uint32 money = 0;
+        SellJunkFor(alt, sold, money);
 
         // Repair.
         alt->DurabilityRepairAll(true, 1.0f, false);
@@ -3582,9 +3597,85 @@ void MultiboxGuildBankGold(Guild* guild, Player* alt, PlayerbotAI* altAI)
     }
 }
 
-// Deposits every unbound item of white quality or better into the configured guild bank tabs, keeping ammo, class
-// reagents, profession tools, quest items, temporary items, consumables it can use, and gear it would equip; then, with
-// Multibox.GuildBankGold, moves its gold to its keep amount.
+// Deposits one bot's unbound items of white quality or better into the configured guild bank tabs of `guild`, keeping
+// ammo, class reagents, profession tools, quest items, temporary items, consumables it can use, and gear it would
+// equip; then, with Multibox.GuildBankGold, moves its gold to its keep amount. `deposited` and `failed` count items.
+// World thread.
+void GuildBankDepositFor(Guild* guild, Player* alt, PlayerbotAI* altAI, uint32& deposited, uint32& failed)
+{
+    std::unordered_set<uint32> const reagents = ClassReagents(alt);
+    std::unordered_map<uint32, uint32> keepLeft;  // per kept consumable: how many more stay in its bags
+    std::vector<std::pair<ObjectGuid, uint32>> toDeposit;  // item, amount to split off (0 = the whole stack)
+    for (Item* item : BagItems(alt))
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        if (TofuAutonomousAlt::IsKeptItem(proto->ItemId))
+            continue;
+
+        // Usable consumables: keep ConsumableKeep of each, deposit the rest.
+        if (IsKeptConsumable(alt, item) && !item->IsSoulBound() && !item->IsBoundAccountWide())
+        {
+            if (!g_Config.multiboxConsumableKeep)
+                continue;
+            auto [it, fresh] = keepLeft.try_emplace(proto->ItemId, g_Config.multiboxConsumableKeep);
+            uint32 const stays = std::min(it->second, item->GetCount());
+            it->second -= stays;
+            uint32 const extra = item->GetCount() - stays;
+            if (extra)
+                toDeposit.emplace_back(item->GetGUID(), extra == item->GetCount() ? 0 : extra);
+            continue;
+        }
+
+        if (proto->Quality < ITEM_QUALITY_NORMAL || item->IsSoulBound() || item->IsBoundAccountWide() ||
+            proto->Class == ITEM_CLASS_QUEST || proto->Class == ITEM_CLASS_PROJECTILE || proto->Duration ||
+            IsProfessionTool(proto) || g_VendorTradeGoods.contains(proto->ItemId) ||
+            item->IsConjuredConsumable() || item->IsRefundable() || reagents.contains(proto->ItemId))
+            continue;
+        ItemUsage const usage = UsageFor(alt, proto->ItemId);
+        if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE)
+            continue;
+        toDeposit.emplace_back(item->GetGUID(), 0);
+    }
+
+    for (auto const& [itemGuid, split] : toDeposit)
+    {
+        bool stored = false;
+        for (uint8 tab : g_Config.multiboxGuildBankTabs)
+        {
+            Item* item = alt->GetItemByGuid(itemGuid);
+            if (!item)
+            {
+                stored = true;
+                break;
+            }
+            uint32 const before = item->GetCount();
+            guild->SwapItemsWithInventory(alt, false, tab, NULL_SLOT, item->GetBagSlot(), item->GetSlot(), split);
+            Item* after = alt->GetItemByGuid(itemGuid);
+            if (!after || (split && after->GetCount() < before))
+            {
+                stored = true;
+                break;
+            }
+        }
+        if (stored)
+            ++deposited;
+        else
+            ++failed;
+    }
+
+    if (failed)
+        altAI->TellMaster("I could not deposit " + std::to_string(failed) +
+                          " items: the guild bank tabs are full or my rank cannot deposit there.");
+
+    if (g_Config.verboseLogging)
+        LOG_INFO("module", "mod-autonomous-altbots: multibox {} deposited {} of {} items in the guild bank",
+                 alt->GetName(), deposited, toDeposit.size());
+
+    if (g_Config.multiboxGuildBankGold)
+        MultiboxGuildBankGold(guild, alt, altAI);
+}
+
+// Deposits for each of the main's alts in his guild (GuildBankDepositFor).
 void MultiboxGuildBank(Player* main)
 {
     Guild* guild = main->GetGuildId() ? sGuildMgr->GetGuildById(main->GetGuildId()) : nullptr;
@@ -3599,77 +3690,40 @@ void MultiboxGuildBank(Player* main)
             altAI->TellMaster("I am not in your guild, so I cannot use the guild bank.");
             continue;
         }
-
-        std::unordered_set<uint32> const reagents = ClassReagents(alt);
-        std::unordered_map<uint32, uint32> keepLeft;  // per kept consumable: how many more stay in its bags
-        std::vector<std::pair<ObjectGuid, uint32>> toDeposit;  // item, amount to split off (0 = the whole stack)
-        for (Item* item : BagItems(alt))
-        {
-            ItemTemplate const* proto = item->GetTemplate();
-            if (TofuAutonomousAlt::IsKeptItem(proto->ItemId))
-                continue;
-
-            // Usable consumables: keep ConsumableKeep of each, deposit the rest.
-            if (IsKeptConsumable(alt, item) && !item->IsSoulBound() && !item->IsBoundAccountWide())
-            {
-                if (!g_Config.multiboxConsumableKeep)
-                    continue;
-                auto [it, fresh] = keepLeft.try_emplace(proto->ItemId, g_Config.multiboxConsumableKeep);
-                uint32 const stays = std::min(it->second, item->GetCount());
-                it->second -= stays;
-                uint32 const extra = item->GetCount() - stays;
-                if (extra)
-                    toDeposit.emplace_back(item->GetGUID(), extra == item->GetCount() ? 0 : extra);
-                continue;
-            }
-
-            if (proto->Quality < ITEM_QUALITY_NORMAL || item->IsSoulBound() || item->IsBoundAccountWide() ||
-                proto->Class == ITEM_CLASS_QUEST || proto->Class == ITEM_CLASS_PROJECTILE || proto->Duration ||
-                IsProfessionTool(proto) || g_VendorTradeGoods.contains(proto->ItemId) ||
-                item->IsConjuredConsumable() || item->IsRefundable() || reagents.contains(proto->ItemId))
-                continue;
-            ItemUsage const usage = UsageFor(alt, proto->ItemId);
-            if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE)
-                continue;
-            toDeposit.emplace_back(item->GetGUID(), 0);
-        }
-
+        uint32 deposited = 0;
         uint32 failed = 0;
-        for (auto const& [itemGuid, split] : toDeposit)
-        {
-            bool stored = false;
-            for (uint8 tab : g_Config.multiboxGuildBankTabs)
-            {
-                Item* item = alt->GetItemByGuid(itemGuid);
-                if (!item)
-                {
-                    stored = true;
-                    break;
-                }
-                uint32 const before = item->GetCount();
-                guild->SwapItemsWithInventory(alt, false, tab, NULL_SLOT, item->GetBagSlot(), item->GetSlot(), split);
-                Item* after = alt->GetItemByGuid(itemGuid);
-                if (!after || (split && after->GetCount() < before))
-                {
-                    stored = true;
-                    break;
-                }
-            }
-            if (!stored)
-                ++failed;
-        }
-
-        if (failed)
-            altAI->TellMaster("I could not deposit " + std::to_string(failed) +
-                              " items: the guild bank tabs are full or my rank cannot deposit there.");
-
-        if (g_Config.verboseLogging)
-            LOG_INFO("module", "mod-autonomous-altbots: multibox {} deposited {} of {} items in the guild bank",
-                     alt->GetName(), toDeposit.size() - failed, toDeposit.size());
-
-        if (g_Config.multiboxGuildBankGold)
-            MultiboxGuildBankGold(guild, alt, altAI);
+        GuildBankDepositFor(guild, alt, altAI, deposited, failed);
     }
+}
+
+// Bot services for other modules (TofuAutonomousAlt::SetBotServices): the multibox sale and deposit for one bot at an
+// object it can interact with.
+void RegisterBotServices()
+{
+    TofuAutonomousAlt::SetBotServices(
+        [](Player* bot, Creature* vendor, uint32& sold, uint32& money) -> bool
+        {
+            if (!bot->GetNPCIfCanInteractWith(vendor->GetGUID(), UNIT_NPC_FLAG_VENDOR))
+                return false;
+            SellJunkFor(bot, sold, money);
+            return true;
+        },
+        [](Player* bot, WorldObject* bank, uint32& deposited, uint32& failed) -> bool
+        {
+            PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+            if (!botAI || !bot->GetGameObjectIfCanInteractWith(bank->GetGUID(), GAMEOBJECT_TYPE_GUILD_BANK))
+                return false;
+            Guild* guild = bot->GetGuildId() ? sGuildMgr->GetGuildById(bot->GetGuildId()) : nullptr;
+            if (!guild)
+            {
+                botAI->TellMaster("I am not in a guild, so I cannot use the guild bank.");
+                return false;
+            }
+            if (g_Config.multiboxGuildBankTabs.empty())
+                return false;
+            GuildBankDepositFor(guild, bot, botAI, deposited, failed);
+            return true;
+        });
 }
 
 void ProcessMultibox()
@@ -3823,6 +3877,7 @@ public:
         LoadParties();
         LoadReturnPoints();
         LoadGoldKeeps();
+        RegisterBotServices();
         BuildDepositExclusions();
         if (g_Config.hubEscapeEnable && g_Config.hubEscapeQuestTarget)
             BuildQuestNpcIndex();
