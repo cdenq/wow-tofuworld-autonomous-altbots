@@ -3,6 +3,18 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.33] - 2026-12-17 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- Random-bot gankers (needs playerbots fork `GankTier`, `IsGankGuild`, `ClaimGankTarget`, and the `RandomPlayerbotMgr` Tofu bot-set calls): with `Gank.Enable = 1`, once per start (after the random-bot set has loaded, or 5 minutes) the module keeps `Gank.RandomBotPct` (25) percent of the random-bot count, split by the playerbots faction ratio, in two cross-faction guilds, `Gank.AssassinPct` (25) percent of them assassins. A missing guild is created with an online ordinary random bot as leader. New gankers come first from random-bot characters never played (level 1, no played time), each swapped into the logged-in set for an ordinary bot of its faction (logged out, never deleted), then from ordinary bots of the set (out of their old guild, never one they lead). Members outside the set are swapped in too. Log lines `mod-autonomous-altbots: <faction> gankers: ...` and `ganker recruitment: ...`.
+- Map gankers (`Gank.MapGankerGuild`, default "Clanker Gankers") play as random bots and hunt when a victim is within `Gank.MapHuntRange` (1000) yards on their map, with no travel; the hunt ends after `Gank.IdleMinutes` with no victim or `Gank.MaxDeaths`. Assassins (`Gank.AssassinGuild`, default "The Dark Brotherhood") hunt as alt gankers do (teleport to the graveyard nearest a victim on the map with the most, real players first, `Gank.ZoneMinutes`), skip victims `Gank.Assassin.MaxPerVictim` (1) other assassins already have, and attack a Hardcore character only within `Gank.Assassin.Hardcore.LevelWindow` (1) levels. While hunting, a random ganker's randomize and teleport for level wait, and it gets the hunt strategies; after the hunt it gets its random-bot strategies back (`ResetStrategies`). Hunts end when the bot is grouped, in a battleground or its queue, or leaves the guild.
+- `.autoalt gankers` (GM, console): both guilds with their members by faction, online, and hunting.
+
+### Changed
+
+- A hunting random ganker's death counts for its hunt (`OnPlayerJustDied` no longer stops at characters that are not autonomous alts). Hunt log lines name the tier: `map ganker`, `assassin`, or `ganker` (alts).
+
 ## [1.0.1-tofu.32] - 2026-12-17 (Tofu Worldview fork, branch tofu)
 
 ### Added

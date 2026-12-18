@@ -261,22 +261,35 @@ AutonomousAltBots.Multibox.ConsumableKeep = 20
 AutonomousAltBots.Multibox.Gear = 0
 AutonomousAltBots.Multibox.GuildBankGold = 0
 
-# Gankers: an autonomous alt given the gank role with .autoalt role <character> gank (same rights as .autoalt start;
-# never a Hardcore character or a party member) hunts PvP-flagged enemy players while it plays on its own. It goes to
-# the open-world map with the most players it may attack (teleporting to the graveyard nearest one of them), rides to
-# a victim within HuntRange, and attacks; real players come before bots. It never attacks through the stock "pvp" rule.
-#   Enable                  - 1 = gankers hunt; 0 = the role is kept but gankers play like any alt
+# Gankers hunt PvP-flagged enemy players. Random bots: once per start the module keeps RandomBotPct of the random-bot
+# count (split by faction like the bot population) in two cross-faction guilds, created if missing with an online random
+# bot as leader; guild membership is the roster (kick a bot from the guild to make it ordinary again). New gankers are
+# random-bot characters never played (level 1), swapped into the logged-in bot set for ordinary bots of the same
+# faction (logged out, never deleted), then ordinary bots of the set. Map gankers (MapGankerGuild) play as random bots
+# and ride to a victim within MapHuntRange on their own map; assassins (AssassinGuild, AssassinPct of the gankers)
+# teleport to the graveyard nearest a victim on the open-world map with the most victims, real players first.
+# An autonomous alt given the gank role with .autoalt role <character> gank (same rights as .autoalt start; never a
+# Hardcore character or a party member) hunts like an assassin and keeps its own guild. Gankers never attack through
+# the stock "pvp" rule while hunting. .autoalt gankers (GM) shows both guilds.
+#   Enable                  - 1 = gankers hunt and random bots are recruited; 0 = roles and guilds are kept, nobody hunts
+#   RandomBotPct            - share of the random-bot count kept as gankers (0 = no random-bot gankers)
+#   AssassinPct             - share of those gankers that are assassins
+#   MapGankerGuild          - guild name of the map gankers ("" = none)
+#   AssassinGuild           - guild name of the assassins ("" = none)
+#   MapHuntRange            - yards around a map ganker in which it looks for a victim, on its own map
+#   Assassin.Hardcore.LevelWindow - an assassin attacks a Hardcore victim at most this many levels above or below it
+#   Assassin.MaxPerVictim   - assassins that may hunt one victim at a time
 #   MaxLevelsBelow          - a victim is from 0 to this many levels below the ganker, never above
 #   Hardcore.MaxLevelsAbove - a Hardcore victim (mod-challenge-modes) is attacked only when the ganker is at most this
 #   Hardcore.MaxLevelsBelow   many levels above it and at most this many levels below it; Hardcore victims are only
 #                             players on a game client, never bots (a Hardcore death is permanent)
 #   VictimCooldownMinutes   - after a ganker kills a player, no ganker targets that player for this long
 #   HuntRange               - yards around the ganker in which it looks for a victim
-#   ZoneMinutes             - a hunt moves to a new ground after this long
+#   ZoneMinutes             - a hunt moves to a new ground after this long (assassins and alts)
 #   IdleMinutes             - or after this long with no victim in range
 #   MaxDeaths               - or after this many deaths
 #   FleeHealthPct           - below this health, with two or more enemy players attacking, the ganker runs
-#   ScanSeconds             - with no victim anywhere, the ganker quests and looks again after this long
+#   ScanSeconds             - with no victim anywhere, an assassin or alt plays on and looks again after this long
 # Victims are never in capitals, sanctuaries, battlegrounds, arenas, or Playerbots.PvpProhibitedZoneIds and AreaIds.
 AutonomousAltBots.Gank.Enable = 0
 AutonomousAltBots.Gank.MaxLevelsBelow = 15
@@ -289,6 +302,13 @@ AutonomousAltBots.Gank.IdleMinutes = 3
 AutonomousAltBots.Gank.MaxDeaths = 3
 AutonomousAltBots.Gank.FleeHealthPct = 30
 AutonomousAltBots.Gank.ScanSeconds = 60
+AutonomousAltBots.Gank.RandomBotPct = 25
+AutonomousAltBots.Gank.AssassinPct = 25
+AutonomousAltBots.Gank.MapGankerGuild = "Clanker Gankers"
+AutonomousAltBots.Gank.AssassinGuild = "The Dark Brotherhood"
+AutonomousAltBots.Gank.MapHuntRange = 1000
+AutonomousAltBots.Gank.Assassin.Hardcore.LevelWindow = 1
+AutonomousAltBots.Gank.Assassin.MaxPerVictim = 1
 
 # Extra detail in the worldserver log.
 AutonomousAltBots.VerboseLogging = 0

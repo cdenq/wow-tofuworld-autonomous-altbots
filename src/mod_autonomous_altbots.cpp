@@ -92,6 +92,7 @@
 #include "ObjectMgr.h"
 
 #include <algorithm>
+#include <random>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -109,7 +110,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.32";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.33";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -188,12 +189,17 @@ struct AutonomousAltConfig
     bool multiboxGear = false;  // equip upgrades from loot, rolls, and every quest reward at once; never unbound BoE
     bool multiboxGuildBankGold = false;  // at the guild bank, deposit or withdraw gold to each bot's keep amount
 
-    // Gankers: autonomous alts with the gank role hunt PvP-flagged enemy players (the rule is in the playerbots fork).
+    // Gankers: random bots in the two ganker guilds, and autonomous alts with the gank role, hunt PvP-flagged enemy
+    // players (the rule is in the playerbots fork).
     bool gankEnable = false;
     uint32 gankZoneMs = 15 * MINUTE * IN_MILLISECONDS;  // a hunt moves to a new ground after this long
     uint32 gankIdleMs = 3 * MINUTE * IN_MILLISECONDS;   // or after this long with no victim in range
     uint32 gankMaxDeaths = 3;                           // or after this many deaths
     uint32 gankScanMs = 60 * IN_MILLISECONDS;           // with no victim anywhere: quest, and look again after this
+    uint32 gankRandomBotPct = 25;  // share of the random-bot count kept as gankers (0: no random-bot gankers)
+    uint32 gankAssassinPct = 25;  // share of those gankers that are assassins
+    std::string gankMapGuild = "Clanker Gankers";  // guild of the random-bot map gankers
+    std::string gankAssassinGuild = "The Dark Brotherhood";  // guild of the random-bot assassins
 };
 
 // Party activity, kept in memory (world thread).
@@ -305,6 +311,13 @@ struct GankHunt
 
 std::unordered_set<ObjectGuid::LowType> g_Gankers;
 std::unordered_map<ObjectGuid::LowType, GankHunt> g_GankHunts;
+
+// Random-bot gankers (world thread): the two guilds by ID (0 until found or created) and the recruitment, once per
+// start.
+uint32 g_MapGankerGuildId = 0;
+uint32 g_AssassinGuildId = 0;
+bool g_GankRecruitDone = false;
+uint32 g_GankRecruitWaitMs = 0;
 
 // Ganker deaths and kills (filled from map threads, counted on the world thread).
 std::mutex g_GankEventMutex;
@@ -508,6 +521,22 @@ void LoadConfig()
         sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.VictimCooldownMinutes", 10) * MINUTE * IN_MILLISECONDS;
     gank.huntRange = sConfigMgr->GetOption<float>("AutonomousAltBots.Gank.HuntRange", 300.0f);
     gank.fleeHealthPct = sConfigMgr->GetOption<float>("AutonomousAltBots.Gank.FleeHealthPct", 30.0f);
+    g_Config.gankRandomBotPct =
+        std::min<uint32>(100, sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.RandomBotPct", 25));
+    g_Config.gankAssassinPct =
+        std::min<uint32>(100, sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.AssassinPct", 25));
+    g_Config.gankMapGuild =
+        sConfigMgr->GetOption<std::string>("AutonomousAltBots.Gank.MapGankerGuild", "Clanker Gankers");
+    g_Config.gankAssassinGuild =
+        sConfigMgr->GetOption<std::string>("AutonomousAltBots.Gank.AssassinGuild", "The Dark Brotherhood");
+    gank.mapHuntRange = sConfigMgr->GetOption<float>("AutonomousAltBots.Gank.MapHuntRange", 1000.0f);
+    gank.assassinHardcoreWindow =
+        sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.Assassin.Hardcore.LevelWindow", 1);
+    gank.assassinMaxPerVictim =
+        std::max<uint32>(1, sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.Assassin.MaxPerVictim", 1));
+    // The guild IDs are found by name once the guilds are loaded (FindGankGuilds); a reload keeps the ones found.
+    gank.mapGankerGuildId = g_MapGankerGuildId;
+    gank.assassinGuildId = g_AssassinGuildId;
     TofuAutonomousAlt::SetGankSettings(gank);
 
     // Items no bot ever sells, destroys, or deposits (default: the Pocket Portal).
@@ -2423,11 +2452,38 @@ std::string ZoneName(uint32 zoneId)
     return name && *name ? name : "zone " + std::to_string(zoneId);
 }
 
+char const* TierName(TofuAutonomousAlt::GankTier tier)
+{
+    switch (tier)
+    {
+        case TofuAutonomousAlt::GankTier::MAP:
+            return "map ganker";
+        case TofuAutonomousAlt::GankTier::ASSASSIN:
+            return "assassin";
+        default:
+            return "ganker";
+    }
+}
+
+// A random bot back from a hunt gets its random-bot strategies again (quest, grind, new rpg, pvp, and the rest).
+void RestoreRandomBotStrategies(Player* bot)
+{
+    if (!bot || !sRandomPlayerbotMgr.IsRandomBot(bot))
+        return;
+
+    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+        botAI->ResetStrategies();
+}
+
 void EndHunt(Player* bot, GankHunt& hunt, char const* why)
 {
     if (hunt.hunting && bot)
-        LOG_INFO("module", "mod-autonomous-altbots: ganker {} left {} ({} kill(s), {} death(s)): {}", bot->GetName(),
-                 hunt.ground, hunt.kills, hunt.deaths, why);
+    {
+        LOG_INFO("module", "mod-autonomous-altbots: {} {} left {} ({} kill(s), {} death(s)): {}",
+                 TierName(TofuAutonomousAlt::GetGankTier(bot)), bot->GetName(), hunt.ground, hunt.kills, hunt.deaths,
+                 why);
+        RestoreRandomBotStrategies(bot);
+    }
 
     ObjectGuid::LowType const guid = bot ? bot->GetGUID().GetCounter() : 0;
     hunt = GankHunt();
@@ -2442,7 +2498,8 @@ bool StartHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, u
 {
     std::unordered_map<uint32, uint32> perMap;
     for (Player* candidate : world)
-        if (TofuAutonomousAlt::IsGankVictim(bot, candidate, false))
+        if (TofuAutonomousAlt::IsGankVictim(bot, candidate, false) &&
+            !TofuAutonomousAlt::IsGankTargetTaken(bot, candidate))
             ++perMap[candidate->GetMapId()];
 
     if (perMap.empty())
@@ -2460,7 +2517,8 @@ bool StartHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, u
     Player* target = nullptr;
     for (Player* candidate : world)
     {
-        if (candidate->GetMapId() != mapId || !TofuAutonomousAlt::IsGankVictim(bot, candidate, false))
+        if (candidate->GetMapId() != mapId || !TofuAutonomousAlt::IsGankVictim(bot, candidate, false) ||
+            TofuAutonomousAlt::IsGankTargetTaken(bot, candidate))
             continue;
         bool const client = IsRealPlayer(candidate) || IsSelfBot(candidate);
         if (!target || (client && !(IsRealPlayer(target) || IsSelfBot(target))))
@@ -2491,9 +2549,360 @@ bool StartHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, u
     hunt.mapId = mapId;
     hunt.ground = ZoneName(target->GetZoneId());
     TofuAutonomousAlt::SetHunting(bot->GetGUID().GetCounter(), true);
-    LOG_INFO("module", "mod-autonomous-altbots: ganker {} hunts in {} ({} target(s) on that map)", bot->GetName(),
-             hunt.ground, most);
+    LOG_INFO("module", "mod-autonomous-altbots: {} {} hunts in {} ({} target(s) on that map)",
+             TierName(TofuAutonomousAlt::GetGankTier(bot)), bot->GetName(), hunt.ground, most);
     return true;
+}
+
+// A map ganker never travels to hunt: it hunts when a victim is within MapHuntRange on its own map.
+bool StartMapHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, uint32 now)
+{
+    Player* target = nullptr;
+    uint32 count = 0;
+    for (Player* candidate : world)
+        if (TofuAutonomousAlt::IsGankVictim(bot, candidate, true))
+        {
+            ++count;
+            if (!target)
+                target = candidate;
+        }
+
+    if (!target)
+        return false;
+
+    hunt = GankHunt();
+    hunt.hunting = true;
+    hunt.since = now;
+    hunt.lastVictimAt = now;
+    hunt.mapId = bot->GetMapId();
+    hunt.ground = ZoneName(bot->GetZoneId());
+    TofuAutonomousAlt::SetHunting(bot->GetGUID().GetCounter(), true);
+    LOG_INFO("module", "mod-autonomous-altbots: map ganker {} hunts in {} ({} target(s) in range)", bot->GetName(),
+             hunt.ground, count);
+    return true;
+}
+
+// The two ganker guilds by name; pushed to the playerbots fork (the guild IDs are the random-bot roster there).
+void FindGankGuilds()
+{
+    Guild const* mapGuild = g_Config.gankMapGuild.empty() ? nullptr : sGuildMgr->GetGuildByName(g_Config.gankMapGuild);
+    Guild const* assassinGuild =
+        g_Config.gankAssassinGuild.empty() ? nullptr : sGuildMgr->GetGuildByName(g_Config.gankAssassinGuild);
+    g_MapGankerGuildId = mapGuild ? mapGuild->GetId() : 0;
+    g_AssassinGuildId = assassinGuild ? assassinGuild->GetId() : 0;
+
+    TofuAutonomousAlt::GankSettings gank = TofuAutonomousAlt::GetGankSettings();
+    gank.mapGankerGuildId = g_MapGankerGuildId;
+    gank.assassinGuildId = g_AssassinGuildId;
+    TofuAutonomousAlt::SetGankSettings(gank);
+}
+
+// A random-bot character for the recruitment.
+struct GankCandidate
+{
+    ObjectGuid::LowType guid = 0;
+    TeamId team = TEAM_NEUTRAL;
+    uint8 cls = 0;
+    uint8 level = 0;
+    uint32 totalTime = 0;
+    uint32 guildId = 0;
+};
+
+bool LeadsGuild(ObjectGuid::LowType guid, uint32 guildId)
+{
+    Guild const* guild = guildId ? sGuildMgr->GetGuildById(guildId) : nullptr;
+    return guild && guild->GetLeaderGUID().GetCounter() == guid;
+}
+
+// Takes the character out of its guild (never a guild it leads) and puts it in `guild` at the lowest rank.
+bool MoveToGuild(GankCandidate& candidate, Guild* guild)
+{
+    if (!guild)
+        return false;
+
+    if (candidate.guildId == guild->GetId())
+        return true;
+
+    if (candidate.guildId)
+    {
+        Guild* old = sGuildMgr->GetGuildById(candidate.guildId);
+        if (old)
+        {
+            if (old->GetLeaderGUID().GetCounter() == candidate.guid)
+                return false;
+            old->DeleteMember(ObjectGuid::Create<HighGuid::Player>(candidate.guid));
+        }
+    }
+
+    if (!guild->AddMember(ObjectGuid::Create<HighGuid::Player>(candidate.guid)))
+        return false;
+
+    candidate.guildId = guild->GetId();
+    return true;
+}
+
+// Creates a ganker guild with an online random bot of the set as its leader (Guild::Create needs a session). The
+// leader leaves its old guild first, so a bot that leads a guild is never picked.
+Guild* CreateGankGuild(std::string const& name, std::vector<GankCandidate>& online)
+{
+    for (GankCandidate& candidate : online)
+    {
+        if (candidate.guildId && (LeadsGuild(candidate.guid, candidate.guildId) ||
+                                  TofuAutonomousAlt::IsGankGuild(candidate.guildId)))
+            continue;
+
+        Player* leader = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(candidate.guid));
+        if (!leader || !leader->IsInWorld() || leader->GetGroup())
+            continue;
+
+        if (Guild* old = candidate.guildId ? sGuildMgr->GetGuildById(candidate.guildId) : nullptr)
+            old->DeleteMember(leader->GetGUID());
+
+        Guild* guild = new Guild;
+        if (!guild->Create(leader, name))
+        {
+            delete guild;
+            LOG_ERROR("module", "mod-autonomous-altbots: could not create the guild {} with leader {}", name,
+                      leader->GetName());
+            return nullptr;
+        }
+
+        sGuildMgr->AddGuild(guild);
+        candidate.guildId = guild->GetId();
+        LOG_INFO("module", "mod-autonomous-altbots: created the guild {} (ID {}) led by {}", name, guild->GetId(),
+                 leader->GetName());
+        return guild;
+    }
+
+    LOG_ERROR("module",
+              "mod-autonomous-altbots: no online random bot can lead the new guild {}; trying at the next start", name);
+    return nullptr;
+}
+
+// Once per start, after the random-bot set is loaded: keeps RandomBotPct of the random-bot count (per faction, by the
+// playerbots faction ratio) in the two ganker guilds, AssassinPct of them assassins. New gankers are taken from
+// random-bot characters that were never played (level 1, no played time) first, swapped into the logged-in set for
+// ordinary bots of the same faction, then from ordinary bots of the set. Gankers outside the set are swapped in too.
+// Characters are never deleted; a bot swapped out is only logged out.
+void RecruitGankers()
+{
+    g_GankRecruitDone = true;
+    FindGankGuilds();
+
+    uint32 const botCount = sRandomPlayerbotMgr.GetMaxAllowedBotCount();
+    if (!botCount || !g_Config.gankRandomBotPct)
+        return;
+
+    std::vector<GankCandidate> all;
+    if (QueryResult result = CharacterDatabase.Query(
+            "SELECT c.guid, c.account, c.race, c.class, c.level, c.totaltime, IFNULL(gm.guildid, 0) FROM characters c "
+            "LEFT JOIN guild_member gm ON gm.guid = c.guid"))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 const account = fields[1].Get<uint32>();
+            if (!sPlayerbotAIConfig.IsInRandomAccountList(account) || sRandomPlayerbotMgr.IsAddClassAccount(account))
+                continue;
+
+            GankCandidate candidate;
+            candidate.guid = fields[0].Get<ObjectGuid::LowType>();
+            candidate.team = Player::TeamIdForRace(fields[2].Get<uint8>());
+            candidate.cls = fields[3].Get<uint8>();
+            candidate.level = fields[4].Get<uint8>();
+            candidate.totalTime = fields[5].Get<uint32>();
+            candidate.guildId = fields[6].Get<uint32>();
+            if (sPlayerbotAIConfig.DisableDeathKnightLogin && candidate.cls == CLASS_DEATH_KNIGHT)
+                continue;
+            all.push_back(candidate);
+        } while (result->NextRow());
+    }
+
+    std::mt19937 rng(std::random_device{}());
+    std::shuffle(all.begin(), all.end(), rng);
+
+    uint32 const ratioTotal =
+        std::max<uint32>(1, sPlayerbotAIConfig.RandomBotAllianceRatio + sPlayerbotAIConfig.RandomBotHordeRatio);
+    uint32 const total = botCount * g_Config.gankRandomBotPct / 100;
+    uint32 const allianceTotal = total * sPlayerbotAIConfig.RandomBotAllianceRatio / ratioTotal;
+
+    // Online ordinary bots of the set, for a guild leader.
+    std::vector<GankCandidate> online;
+    for (GankCandidate const& candidate : all)
+        if (sRandomPlayerbotMgr.TofuInBotSet(candidate.guid) &&
+            ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(candidate.guid)))
+            online.push_back(candidate);
+
+    Guild* mapGuild = g_MapGankerGuildId ? sGuildMgr->GetGuildById(g_MapGankerGuildId) : nullptr;
+    Guild* assassinGuild = g_AssassinGuildId ? sGuildMgr->GetGuildById(g_AssassinGuildId) : nullptr;
+    if (!mapGuild && !g_Config.gankMapGuild.empty())
+        mapGuild = CreateGankGuild(g_Config.gankMapGuild, online);
+    if (!assassinGuild && !g_Config.gankAssassinGuild.empty())
+        assassinGuild = CreateGankGuild(g_Config.gankAssassinGuild, online);
+    FindGankGuilds();
+
+    // The leaders' new guilds, so the candidate list below sees them.
+    for (GankCandidate& candidate : all)
+        for (GankCandidate const& leader : online)
+            if (leader.guid == candidate.guid)
+                candidate.guildId = leader.guildId;
+
+    uint32 recruited = 0;
+    uint32 swappedIn = 0;
+    uint32 swappedOut = 0;
+
+    for (TeamId team : {TEAM_ALLIANCE, TEAM_HORDE})
+    {
+        uint32 const teamTotal = team == TEAM_ALLIANCE ? allianceTotal : total - allianceTotal;
+        uint32 const assassinTarget = assassinGuild ? (teamTotal * g_Config.gankAssassinPct + 50) / 100 : 0;
+        uint32 const mapTarget = mapGuild ? teamTotal - std::min(teamTotal, assassinTarget) : 0;
+
+        uint32 assassins = 0;
+        uint32 mapGankers = 0;
+        std::vector<GankCandidate*> members;  // gankers of this faction
+        std::vector<GankCandidate*> neverPlayed;
+        std::vector<GankCandidate*> ordinary;  // in the set, in no ganker guild
+        for (GankCandidate& candidate : all)
+        {
+            if (candidate.team != team)
+                continue;
+
+            if (candidate.guildId && candidate.guildId == g_AssassinGuildId)
+            {
+                ++assassins;
+                members.push_back(&candidate);
+            }
+            else if (candidate.guildId && candidate.guildId == g_MapGankerGuildId)
+            {
+                ++mapGankers;
+                members.push_back(&candidate);
+            }
+            else if (sRandomPlayerbotMgr.TofuInBotSet(candidate.guid))
+                ordinary.push_back(&candidate);
+            else if (candidate.level <= 1 && !candidate.totalTime && !candidate.guildId)
+                neverPlayed.push_back(&candidate);
+        }
+
+        // An ordinary bot of the set that may be logged out: offline, or online and not grouped or in a battleground.
+        auto takeEvictee = [&]() -> GankCandidate*
+        {
+            while (!ordinary.empty())
+            {
+                GankCandidate* candidate = ordinary.back();
+                ordinary.pop_back();
+                Player* player =
+                    ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(candidate->guid));
+                if (player && (player->GetGroup() || player->InBattleground() || player->InBattlegroundQueue()))
+                    continue;
+                if (candidate->guildId && LeadsGuild(candidate->guid, candidate->guildId))
+                    continue;
+                return candidate;
+            }
+            return nullptr;
+        };
+
+        auto swapIn = [&](GankCandidate* candidate) -> bool
+        {
+            GankCandidate* evictee = takeEvictee();
+            if (!evictee)
+                return false;
+
+            sRandomPlayerbotMgr.TofuRemoveFromBotSet(evictee->guid);
+            sRandomPlayerbotMgr.TofuAddToBotSet(candidate->guid);
+            ++swappedOut;
+            ++swappedIn;
+            return true;
+        };
+
+        // Gankers outside the set log in in place of ordinary bots.
+        for (GankCandidate* member : members)
+            if (!sRandomPlayerbotMgr.TofuInBotSet(member->guid))
+                swapIn(member);
+
+        auto recruit = [&](Guild* guild) -> bool
+        {
+            while (!neverPlayed.empty())
+            {
+                GankCandidate* candidate = neverPlayed.back();
+                neverPlayed.pop_back();
+                if (!MoveToGuild(*candidate, guild))
+                    continue;
+                if (!swapIn(candidate))
+                {
+                    // No ordinary bot left to log out: the character stays a ganker and logs in when there is room.
+                    LOG_INFO("module", "mod-autonomous-altbots: ganker GUID {} waits outside the bot set",
+                             candidate->guid);
+                }
+                ++recruited;
+                return true;
+            }
+
+            while (!ordinary.empty())
+            {
+                GankCandidate* candidate = ordinary.back();
+                ordinary.pop_back();
+                Player* player =
+                    ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(candidate->guid));
+                if (player && (player->GetGroup() || player->InBattleground() || player->InBattlegroundQueue()))
+                    continue;
+                if (!MoveToGuild(*candidate, guild))
+                    continue;
+                ++recruited;
+                return true;
+            }
+
+            return false;
+        };
+
+        while (assassins < assassinTarget && recruit(assassinGuild))
+            ++assassins;
+        while (mapGankers < mapTarget && recruit(mapGuild))
+            ++mapGankers;
+
+        LOG_INFO("module",
+                 "mod-autonomous-altbots: {} gankers: {} map ganker(s) in {} (target {}), {} assassin(s) in {} "
+                 "(target {})",
+                 team == TEAM_ALLIANCE ? "Alliance" : "Horde", mapGankers, g_Config.gankMapGuild, mapTarget, assassins,
+                 g_Config.gankAssassinGuild, assassinTarget);
+    }
+
+    LOG_INFO("module", "mod-autonomous-altbots: ganker recruitment: {} new ganker(s), {} swapped into the bot set, {} "
+             "ordinary bot(s) logged out", recruited, swappedIn, swappedOut);
+}
+
+// Waits for the random-bot set to fill (or 5 minutes), then recruits once.
+void ProcessGankRecruitment(uint32 diff)
+{
+    if (g_GankRecruitDone || !g_Config.gankEnable || !g_Config.gankRandomBotPct)
+        return;
+
+    static uint32 sinceCheck = 0;
+    g_GankRecruitWaitMs += diff;
+    sinceCheck += diff;
+    if (sinceCheck < 10 * IN_MILLISECONDS)
+        return;
+    sinceCheck = 0;
+
+    std::size_t const setSize = sRandomPlayerbotMgr.TofuBotSet().size();
+    if (!setSize)
+        return;
+
+    if (setSize < sRandomPlayerbotMgr.GetMaxAllowedBotCount() && g_GankRecruitWaitMs < 5 * MINUTE * IN_MILLISECONDS)
+        return;
+
+    RecruitGankers();
+}
+
+// While a random ganker hunts: hunt strategies, and its randomize and teleport for level wait.
+void ApplyRandomHunt(Player* bot)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI)
+        return;
+
+    ApplyHuntStrategies(botAI);
+    sRandomPlayerbotMgr.TofuPostponeRandomizeAndTeleport(
+        bot->GetGUID().GetCounter(), (g_Config.checkIntervalMs * 3) / IN_MILLISECONDS + 60);
 }
 
 // Every check, before the strategies are applied: the Hardcore list for the victim rule, then each ganker's hunt.
@@ -2509,11 +2918,15 @@ void ProcessGankers(bool active)
         kills.swap(g_PendingGankKills);
     }
 
-    if (!active || !g_Config.gankEnable || g_Gankers.empty())
+    bool const randomGankers = g_MapGankerGuildId || g_AssassinGuildId;
+    if (!active || !g_Config.gankEnable || (g_Gankers.empty() && !randomGankers))
     {
         for (auto& [guid, hunt] : g_GankHunts)
             if (hunt.hunting)
+            {
                 TofuAutonomousAlt::SetHunting(guid, false);
+                RestoreRandomBotStrategies(FindConnectedCharacter(ObjectGuid::Create<HighGuid::Player>(guid)));
+            }
         g_GankHunts.clear();
         TofuAutonomousAlt::ReplaceHardcorePlayers({});
         return;
@@ -2523,18 +2936,105 @@ void ProcessGankers(bool active)
     // each of them a mod-challenge-modes row at its next save).
     std::vector<Player*> world;
     std::vector<ObjectGuid::LowType> hardcore;
+    std::vector<Player*> randomGankerBots;
     for (auto const& [accountId, session] : sWorldSessionMgr->GetAllSessions())
     {
         Player* player = session ? session->GetPlayer() : nullptr;
         if (!player || !player->IsInWorld())
             continue;
         world.push_back(player);
-        if (sRandomPlayerbotMgr.IsRandomBot(player) || sRandomPlayerbotMgr.IsAddclassBot(player))
+        if (sRandomPlayerbotMgr.IsRandomBot(player))
+        {
+            uint32 const guildId = player->GetGuildId();
+            if (guildId && (guildId == g_MapGankerGuildId || guildId == g_AssassinGuildId))
+                randomGankerBots.push_back(player);
+            continue;
+        }
+        if (sRandomPlayerbotMgr.IsAddclassBot(player))
             continue;
         if (GetChallengeState(player).hardcore)
             hardcore.push_back(player->GetGUID().GetCounter());
     }
     TofuAutonomousAlt::ReplaceHardcorePlayers(hardcore);
+
+    // Hunts of random gankers that logged out or left their guild end.
+    std::unordered_set<ObjectGuid::LowType> randomGankerGuids;
+    for (Player* bot : randomGankerBots)
+        randomGankerGuids.insert(bot->GetGUID().GetCounter());
+    for (auto itr = g_GankHunts.begin(); itr != g_GankHunts.end();)
+    {
+        if (g_Gankers.contains(itr->first) || randomGankerGuids.contains(itr->first))
+        {
+            ++itr;
+            continue;
+        }
+
+        Player* gone = FindConnectedCharacter(ObjectGuid::Create<HighGuid::Player>(itr->first));
+        if (itr->second.hunting)
+            EndHunt(gone, itr->second, "left the ganker guild");
+        TofuAutonomousAlt::SetHunting(itr->first, false);
+        itr = g_GankHunts.erase(itr);
+    }
+
+    for (Player* bot : randomGankerBots)
+    {
+        ObjectGuid::LowType const guid = bot->GetGUID().GetCounter();
+        TofuAutonomousAlt::GankTier const tier = TofuAutonomousAlt::GetGankTier(bot);
+        GankHunt& hunt = g_GankHunts[guid];
+        if (auto itr = deaths.find(guid); itr != deaths.end() && hunt.hunting)
+            hunt.deaths += itr->second;
+        if (auto itr = kills.find(guid); itr != kills.end() && hunt.hunting)
+            hunt.kills += itr->second;
+
+        // Grouped (with a real player, a Dungeon Finder group, or a battleground) the bot plays as playerbots says.
+        if (tier == TofuAutonomousAlt::GankTier::NONE || bot->GetGroup() || bot->InBattleground() ||
+            bot->InBattlegroundQueue())
+        {
+            if (hunt.hunting)
+                EndHunt(bot, hunt, "busy");
+            continue;
+        }
+
+        bool const assassin = tier == TofuAutonomousAlt::GankTier::ASSASSIN;
+        if (hunt.hunting)
+        {
+            for (Player* candidate : world)
+                if (TofuAutonomousAlt::IsGankVictim(bot, candidate, true))
+                {
+                    hunt.lastVictimAt = now;
+                    break;
+                }
+
+            if (bot->GetMapId() != hunt.mapId && !bot->IsBeingTeleported())
+                EndHunt(bot, hunt, "left the map");
+            else if (hunt.deaths >= g_Config.gankMaxDeaths)
+                EndHunt(bot, hunt, "died too often");
+            else if (assassin && getMSTimeDiff(hunt.since, now) >= g_Config.gankZoneMs)
+                EndHunt(bot, hunt, "time to move on");
+            else if (getMSTimeDiff(hunt.lastVictimAt, now) >= g_Config.gankIdleMs)
+                EndHunt(bot, hunt, "no targets left");
+            else
+            {
+                ApplyRandomHunt(bot);
+                continue;
+            }
+        }
+
+        if (hunt.waiting && getMSTimeDiff(hunt.waitSince, now) < g_Config.gankScanMs)
+            continue;
+
+        if (!ReadyToTravel(bot))
+            continue;
+
+        bool const started = assassin ? StartHunt(bot, hunt, world, now) : StartMapHunt(bot, hunt, world, now);
+        if (started)
+            ApplyRandomHunt(bot);
+        else if (assassin)
+        {
+            hunt.waiting = true;
+            hunt.waitSince = now;
+        }
+    }
 
     for (ObjectGuid::LowType guid : g_Gankers)
     {
@@ -3979,7 +4479,10 @@ public:
     {
         LoadConfig();
         if (reload)
+        {
             ApplyQuestVersions();
+            FindGankGuilds();
+        }
         LOG_INFO(
             "module",
             "mod-autonomous-altbots v{}: {} (startup delay={}s, check interval={}s, logout {}s after the last player)",
@@ -3992,6 +4495,7 @@ public:
 
     void OnStartup() override
     {
+        FindGankGuilds();
         LoadDesiredBots();
         LoadParties();
         LoadReturnPoints();
@@ -4025,6 +4529,8 @@ public:
                 return;
             g_StartupComplete = true;
         }
+
+        ProcessGankRecruitment(diff);
 
         g_CheckElapsed += diff;
         if (g_CheckElapsed < g_Config.checkIntervalMs)
@@ -4317,14 +4823,18 @@ public:
     // Runs on map threads: only reads the thread-safe registry and queues the character for the world thread.
     void OnPlayerJustDied(Player* player) override
     {
-        if (!player || !TofuAutonomousAlt::IsEnabled(player->GetGUID().GetCounter()) || !IsPlayerbot(player))
+        if (!player || !IsPlayerbot(player))
             return;
 
+        // A hunting ganker's death counts for its hunt (random-bot gankers included).
         if (TofuAutonomousAlt::IsHunting(player))
         {
             std::lock_guard lock(g_GankEventMutex);
             ++g_PendingGankDeaths[player->GetGUID().GetCounter()];
         }
+
+        if (!TofuAutonomousAlt::IsEnabled(player->GetGUID().GetCounter()))
+            return;
 
         if (!GetChallengeState(player).hardcore)
             return;
@@ -4364,6 +4874,7 @@ public:
             { "list", HandleList, SEC_PLAYER, Console::Yes },
             { "goldkeep", HandleGoldKeep, SEC_PLAYER, Console::Yes },
             { "role", HandleRole, SEC_PLAYER, Console::Yes },
+            { "gankers", HandleGankers, SEC_GAMEMASTER, Console::Yes },
             { "reload", HandleReload, SEC_GAMEMASTER, Console::Yes },
             { "party", partyCommandTable },
         };
@@ -4925,6 +5436,49 @@ public:
 
         group->ChangeLeader(player->GetGUID());
         handler->PSendSysMessage("You lead {} now. Leave the group to let it play on its own again.", party->name);
+        return true;
+    }
+
+    // .autoalt gankers: the two ganker guilds, their members by faction, and how many are online and hunting.
+    static bool HandleGankers(ChatHandler* handler)
+    {
+        if (!g_Config.gankEnable)
+            handler->SendSysMessage("Gankers are off (AutonomousAltBots.Gank.Enable = 0).");
+
+        std::vector<std::pair<std::string, uint32>> const guilds = {
+            {g_Config.gankMapGuild, g_MapGankerGuildId}, {g_Config.gankAssassinGuild, g_AssassinGuildId}};
+        for (auto const& [name, guildId] : guilds)
+        {
+            Guild* guild = guildId ? sGuildMgr->GetGuildById(guildId) : nullptr;
+            if (!guild)
+            {
+                handler->PSendSysMessage("{}: no such guild yet (it is created at the next start).", name);
+                continue;
+            }
+
+            uint32 alliance = 0;
+            uint32 horde = 0;
+            uint32 online = 0;
+            uint32 hunting = 0;
+            for (auto const& [lowGuid, member] : guild->GetUnorderedMembers())
+            {
+                CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(member.GetGUID());
+                if (entry && Player::TeamIdForRace(entry->Race) == TEAM_ALLIANCE)
+                    ++alliance;
+                else if (entry)
+                    ++horde;
+
+                Player* player = ObjectAccessor::FindConnectedPlayer(member.GetGUID());
+                if (!player)
+                    continue;
+                ++online;
+                if (TofuAutonomousAlt::IsHunting(player))
+                    ++hunting;
+            }
+
+            handler->PSendSysMessage("{} (ID {}): {} member(s), {} Alliance and {} Horde; {} online, {} hunting.", name,
+                                     guildId, guild->GetMemberCount(), alliance, horde, online, hunting);
+        }
         return true;
     }
 
