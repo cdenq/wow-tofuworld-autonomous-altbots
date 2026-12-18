@@ -207,6 +207,16 @@ AutonomousAltBots.Hearth.MaxInnDistance = 1500
 #                   gets it, as if it had accepted at his quest giver (the giver's accept scripts run when the giver is
 #                   on its map); 0 = bots get quests only by sharing
 #   AcceptFallbackSeconds - how long shares get to reach the bots first (1 to 60)
+#   Counterparts  - 1 = a bot whose class or race cannot take his quest uses its own copy from QuestVersions: it gets
+#                   that copy when he accepts (with AcceptFallback), turns it in when he is rewarded, and abandons it
+#                   when he abandons his, each from any distance as if the copy's own quest giver stood next to it (that
+#                   giver's scripts run when it is spawned on the bot's map; else the bot casts the reward spell itself),
+#                   and says which copy it took; Server.log gets one line per accept, turn-in, and abandon of a copy.
+#                   Also used by mod-tofubots-adjustments' qnpc, qsync, and quest tally. 0 = off
+#   QuestVersions - the copies of one quest, as quest IDs separated by spaces, one group per quest separated by commas.
+#                   Default: Once More Unto The Breach, Hero (Argent Vanguard: 13104 the rest, 13105 death knights) and
+#                   the Argent Tournament champion dailies Among the Champions, Threat From Above, Taking Battle To The
+#                   Enemy, and Battle Before The Citadel (Alliance and Horde, each for death knights and the rest)
 #   Training      - class spells at level-up and at a class trainer he opens; profession ranks at a profession trainer
 #                   he opens, only for professions the bot already has (Self Crafted bots learn their class list)
 #   Vendor        - at a vendor he opens: sell grays, and weapons and armor that are soulbound or white quality and
@@ -239,6 +249,8 @@ AutonomousAltBots.Multibox.Enable = 0
 AutonomousAltBots.Multibox.Quests = 1
 AutonomousAltBots.Multibox.AcceptFallback = 0
 AutonomousAltBots.Multibox.AcceptFallbackSeconds = 3
+AutonomousAltBots.Multibox.Counterparts = 0
+AutonomousAltBots.Multibox.QuestVersions = "13104 13105, 13790 13793 13811 13814, 13682 13788 13809 13812, 13789 13791 13810 13813, 13861 13862 13863 13864"
 AutonomousAltBots.Multibox.Training = 1
 AutonomousAltBots.Multibox.Vendor = 1
 AutonomousAltBots.Multibox.AmmoTarget = 1000

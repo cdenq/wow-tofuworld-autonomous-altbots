@@ -84,6 +84,7 @@
 #include "ScriptMgr.h"
 #include "TofuAutonomousAlt.h"
 #include "TofuQuestReward.h"
+#include "TofuQuestVersions.h"
 #include "World.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
@@ -108,7 +109,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.31";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.32";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -175,6 +176,8 @@ struct AutonomousAltConfig
     bool multiboxQuests = true;
     bool multiboxAcceptFallback = false;  // alts still without a quest he accepted get it after AcceptFallbackSeconds
     uint32 multiboxAcceptFallbackMs = 3000;
+    bool multiboxCounterparts = false;  // a bot that cannot take his quest for class or race uses its own listed copy
+    std::vector<std::vector<uint32>> multiboxQuestVersions;  // Multibox.QuestVersions: the class and faction copies
     bool multiboxTraining = true;
     bool multiboxVendor = true;
     uint32 multiboxAmmoTarget = 1000;
@@ -313,6 +316,12 @@ bool PlayerSettingsEnabled()
     return sWorld->getBoolConfig(CONFIG_PLAYER_SETTINGS_ENABLED);
 }
 
+// The class and faction copies of one quest, one set per comma-separated group (Multibox.QuestVersions): Once More Unto
+// The Breach, Hero (Argent Vanguard), and the Argent Tournament champion dailies Among the Champions, Threat From Above,
+// Taking Battle To The Enemy, and Battle Before The Citadel (Alliance and Horde, each for death knights and the rest).
+constexpr char const* DEFAULT_QUEST_VERSIONS = "13104 13105, 13790 13793 13811 13814, 13682 13788 13809 13812, "
+                                               "13789 13791 13810 13813, 13861 13862 13863 13864";
+
 void LoadConfig()
 {
     g_Config.enabled = sConfigMgr->GetOption<bool>("AutonomousAltBots.Enable", true);
@@ -413,6 +422,19 @@ void LoadConfig()
     g_Config.multiboxAcceptFallbackMs =
         std::clamp<uint32>(sConfigMgr->GetOption<uint32>("AutonomousAltBots.Multibox.AcceptFallbackSeconds", 3), 1, 60) *
         IN_MILLISECONDS;
+    g_Config.multiboxCounterparts = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Counterparts", false);
+    g_Config.multiboxQuestVersions.clear();
+    std::string const versionList = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Multibox.QuestVersions",
+                                                                        DEFAULT_QUEST_VERSIONS);
+    for (std::string_view group : Acore::Tokenize(versionList, ',', false))
+    {
+        std::vector<uint32> set;
+        for (std::string_view token : Acore::Tokenize(group, ' ', false))
+            if (Optional<uint32> questId = Acore::StringTo<uint32>(token); questId && *questId)
+                set.push_back(*questId);
+        if (set.size() >= 2)
+            g_Config.multiboxQuestVersions.push_back(std::move(set));
+    }
     g_Config.multiboxTraining = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Training", true);
     g_Config.multiboxVendor = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Vendor", true);
     g_Config.multiboxAmmoTarget = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Multibox.AmmoTarget", 1000);
@@ -3134,128 +3156,158 @@ std::string TurnInBlocker(Player* alt, Quest const* quest, uint32 choice)
     return "I cannot complete " + questName + " yet.";
 }
 
-// Multibox turn-in: when the main is rewarded, each alt with the quest in its log is completed and rewarded as
-// WorldSession::HandleQuestgiverChooseRewardOpcode would reward it at that giver (no walk, no range check): the same
-// RewardQuest (XP, gold, reputation, items, spells, titles, mail, achievement and statistic criteria), the Alterac
-// Valley hook, and the giver's quest reward scripts. Its reward choice is TofuQuestReward's, as for every bot turn-in.
+// One alt's multibox turn-in of a quest in its log, rewarded as WorldSession::HandleQuestgiverChooseRewardOpcode would
+// reward it at the giver (no walk, no range check): the same RewardQuest (XP, gold, reputation, items, spells, titles,
+// mail, achievement and statistic criteria), the Alterac Valley hook, and the giver's quest reward scripts. Its reward
+// choice is TofuQuestReward's, as for every bot turn-in. With no giver the alt stands in for it and casts the reward
+// spell on itself. mainQuest is set when the quest is the alt's own class or faction copy of the main's quest.
+void RewardAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver, Quest const* mainQuest)
+{
+    uint32 const questId = quest->GetQuestId();
+    PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
+    if (!altAI)
+        return;
+    std::string const questName = ChatHelper::FormatQuest(quest);
+
+    if (quest->GetRewOrReqMoney() < 0 && !alt->HasEnoughMoney(-quest->GetRewOrReqMoney()))
+    {
+        altAI->TellMaster("I need " + ChatHelper::formatMoney(-quest->GetRewOrReqMoney()) + " to complete " +
+                          questName + ".");
+        return;
+    }
+
+    bool upgrade = false;
+    uint32 const choice = TofuQuestReward::Pick(alt, altAI, quest, upgrade);
+    bool room = quest->GetRewChoiceItemsCount() == 0 ||
+                HasRoomFor(alt, quest->RewardChoiceItemId[choice], quest->RewardChoiceItemCount[choice]);
+    for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
+        room = room && HasRoomFor(alt, quest->RewardItemId[i], quest->RewardItemIdCount[i]);
+    if (!room)
+    {
+        altAI->TellMaster("My bags are full, so I could not complete " + questName + ".");
+        return;
+    }
+
+    // A daily done today (or the daily limit), a weekly done this week, and the like: say so before giving anything.
+    if (std::string const repeat = RepeatBlocker(alt, quest); !repeat.empty())
+    {
+        altAI->TellMaster(repeat);
+        return;
+    }
+
+    // His kill, item, and exploration credit counts for the alt (it may never have been near): the quest is marked
+    // complete, and the items it asks to bring are given, so RewardQuest takes them as at a normal turn-in.
+    if (std::string const blocker = GiveRequiredQuestItems(alt, quest); !blocker.empty())
+    {
+        altAI->TellMaster(blocker);
+        return;
+    }
+    QuestStatus const status = alt->GetQuestStatus(questId);
+    if (status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_FAILED)
+        alt->CompleteQuest(questId);
+
+    if (!alt->CanRewardQuest(quest, choice, false))
+    {
+        altAI->TellMaster(TurnInBlocker(alt, quest, choice));
+        return;
+    }
+
+    alt->RewardQuest(quest, choice, giver ? giver : alt, false);
+    if (!giver)
+        CastRewardSpellWithoutGiver(alt, quest);
+
+    if (Battleground* bg = alt->GetBattleground())
+        if (bg->GetBgTypeID(true) == BATTLEGROUND_AV)
+            bg->ToBattlegroundAV()->HandleQuestComplete(questId, alt);
+
+    if (giver)
+    {
+        if (Creature* creature = giver->ToCreature())
+        {
+            if (!sScriptMgr->OnQuestReward(alt, creature, quest, choice))
+                creature->AI()->sQuestReward(alt, quest, choice);
+        }
+        else if (GameObject* object = giver->ToGameObject())
+        {
+            if (!sScriptMgr->OnQuestReward(alt, object, quest, choice))
+                object->AI()->QuestReward(alt, quest, choice);
+        }
+    }
+
+    auto isWorn = [&](uint32 itemId)
+    {
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            Item* worn = alt->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (worn && worn->GetEntry() == itemId)
+                return true;
+        }
+        return false;
+    };
+
+    // The chosen item goes on when TofuQuestReward found it an upgrade; fixed reward items when they raise its
+    // stats (the gear-on-receipt test).
+    uint32 const chosenItem = quest->GetRewChoiceItemsCount() ? quest->RewardChoiceItemId[choice] : 0;
+    ItemTemplate const* chosenProto = chosenItem ? sObjectMgr->GetItemTemplate(chosenItem) : nullptr;
+    if (upgrade)
+        TofuQuestReward::EquipPicked(altAI, quest, choice);
+    bool const chosenWorn = upgrade && chosenProto && isWorn(chosenItem);
+
+    std::string message = "Turned in " + questName;
+    if (chosenProto)
+        message += ", took " + ChatHelper::FormatItem(chosenProto) + (chosenWorn ? " and equipped it" : "");
+    StatsWeightCalculator calculator(alt);
+    for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
+    {
+        ItemTemplate const* fixed =
+            quest->RewardItemId[i] ? sObjectMgr->GetItemTemplate(quest->RewardItemId[i]) : nullptr;
+        if (!fixed || RewardUpgradeGain(alt, altAI, calculator, fixed) <= 0.0f)
+            return;
+        EquipAction(altAI).EquipItems({ fixed->ItemId });
+        if (isWorn(fixed->ItemId))
+            message += ", equipped " + ChatHelper::FormatItem(fixed);
+    }
+    if (mainQuest)
+    {
+        std::string const giverName = TofuQuestVersions::GiverName(giver);
+        message += " (my " + TofuQuestVersions::Label(mainQuest, quest) + " of your " +
+                   ChatHelper::FormatQuest(mainQuest) + (giverName.empty() ? "" : ", at " + giverName) + ")";
+    }
+    altAI->TellMaster(message + ".");
+
+    if (mainQuest)
+        LOG_INFO("module", "mod-autonomous-altbots: multibox {} completed quest {} as the {} of {}'s quest {} (giver {})",
+                 alt->GetName(), questId, TofuQuestVersions::Label(mainQuest, quest), main->GetName(),
+                 mainQuest->GetQuestId(), giver ? TofuQuestVersions::GiverName(giver) : "none on its map");
+    else if (g_Config.verboseLogging)
+        LOG_INFO("module", "mod-autonomous-altbots: multibox {} completed quest {} with {} (giver {})", alt->GetName(),
+                 questId, main->GetName(), giver ? giver->GetGUID().ToString() : "none on its map");
+}
+
+// Multibox turn-in: when the main is rewarded, each alt with the quest in its log is completed and rewarded
+// (RewardAltQuest) at his giver when that is on its map. With Multibox.Counterparts, an alt that cannot have his quest
+// for class or race and holds its own listed copy (TofuQuestVersions) turns that in instead, at the copy's own quest
+// giver as if it stood next to it: his giver when it also takes the copy, else that copy's giver anywhere on its map.
 void MultiboxRewardQuest(Player* main, Quest const* quest, ObjectGuid giverGuid)
 {
     uint32 const questId = quest->GetQuestId();
     for (Player* alt : MultiboxAltsOf(main))
     {
         // Only a quest the alt has in its log (accepted normally, so prerequisites and level were met).
-        if (alt->FindQuestSlot(questId) >= MAX_QUEST_LOG_SIZE)
-            continue;
-
-        PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
-        if (!altAI)
-            continue;
-        std::string const questName = ChatHelper::FormatQuest(quest);
-
-        if (quest->GetRewOrReqMoney() < 0 && !alt->HasEnoughMoney(-quest->GetRewOrReqMoney()))
+        if (alt->FindQuestSlot(questId) < MAX_QUEST_LOG_SIZE)
         {
-            altAI->TellMaster("I need " + ChatHelper::formatMoney(-quest->GetRewOrReqMoney()) + " to complete " +
-                              questName + ".");
+            RewardAltQuest(main, alt, quest, AltQuestGiver(alt, giverGuid, questId, true), nullptr);
             continue;
         }
-
-        bool upgrade = false;
-        uint32 const choice = TofuQuestReward::Pick(alt, altAI, quest, upgrade);
-        bool room = quest->GetRewChoiceItemsCount() == 0 ||
-                    HasRoomFor(alt, quest->RewardChoiceItemId[choice], quest->RewardChoiceItemCount[choice]);
-        for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
-            room = room && HasRoomFor(alt, quest->RewardItemId[i], quest->RewardItemIdCount[i]);
-        if (!room)
-        {
-            altAI->TellMaster("My bags are full, so I could not complete " + questName + ".");
+        if (!g_Config.multiboxCounterparts)
             continue;
-        }
-
-        // A daily done today (or the daily limit), a weekly done this week, and the like: say so before giving anything.
-        if (std::string const repeat = RepeatBlocker(alt, quest); !repeat.empty())
-        {
-            altAI->TellMaster(repeat);
+        Quest const* mine = TofuQuestVersions::Held(alt, quest);
+        if (!mine)
             continue;
-        }
-
-        // His kill, item, and exploration credit counts for the alt (it may never have been near): the quest is marked
-        // complete, and the items it asks to bring are given, so RewardQuest takes them as at a normal turn-in.
-        if (std::string const blocker = GiveRequiredQuestItems(alt, quest); !blocker.empty())
-        {
-            altAI->TellMaster(blocker);
-            continue;
-        }
-        QuestStatus const status = alt->GetQuestStatus(questId);
-        if (status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_FAILED)
-            alt->CompleteQuest(questId);
-
-        if (!alt->CanRewardQuest(quest, choice, false))
-        {
-            altAI->TellMaster(TurnInBlocker(alt, quest, choice));
-            continue;
-        }
-
-        Object* giver = AltQuestGiver(alt, giverGuid, questId, true);
-        alt->RewardQuest(quest, choice, giver ? giver : alt, false);
+        Object* giver = AltQuestGiver(alt, giverGuid, mine->GetQuestId(), true);
         if (!giver)
-            CastRewardSpellWithoutGiver(alt, quest);
-
-        if (Battleground* bg = alt->GetBattleground())
-            if (bg->GetBgTypeID(true) == BATTLEGROUND_AV)
-                bg->ToBattlegroundAV()->HandleQuestComplete(questId, alt);
-
-        if (giver)
-        {
-            if (Creature* creature = giver->ToCreature())
-            {
-                if (!sScriptMgr->OnQuestReward(alt, creature, quest, choice))
-                    creature->AI()->sQuestReward(alt, quest, choice);
-            }
-            else if (GameObject* object = giver->ToGameObject())
-            {
-                if (!sScriptMgr->OnQuestReward(alt, object, quest, choice))
-                    object->AI()->QuestReward(alt, quest, choice);
-            }
-        }
-
-        auto isWorn = [&](uint32 itemId)
-        {
-            for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-            {
-                Item* worn = alt->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-                if (worn && worn->GetEntry() == itemId)
-                    return true;
-            }
-            return false;
-        };
-
-        // The chosen item goes on when TofuQuestReward found it an upgrade; fixed reward items when they raise its
-        // stats (the gear-on-receipt test).
-        uint32 const chosenItem = quest->GetRewChoiceItemsCount() ? quest->RewardChoiceItemId[choice] : 0;
-        ItemTemplate const* chosenProto = chosenItem ? sObjectMgr->GetItemTemplate(chosenItem) : nullptr;
-        if (upgrade)
-            TofuQuestReward::EquipPicked(altAI, quest, choice);
-        bool const chosenWorn = upgrade && chosenProto && isWorn(chosenItem);
-
-        std::string message = "Turned in " + questName;
-        if (chosenProto)
-            message += ", took " + ChatHelper::FormatItem(chosenProto) + (chosenWorn ? " and equipped it" : "");
-        StatsWeightCalculator calculator(alt);
-        for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
-        {
-            ItemTemplate const* fixed =
-                quest->RewardItemId[i] ? sObjectMgr->GetItemTemplate(quest->RewardItemId[i]) : nullptr;
-            if (!fixed || RewardUpgradeGain(alt, altAI, calculator, fixed) <= 0.0f)
-                continue;
-            EquipAction(altAI).EquipItems({ fixed->ItemId });
-            if (isWorn(fixed->ItemId))
-                message += ", equipped " + ChatHelper::FormatItem(fixed);
-        }
-        altAI->TellMaster(message + ".");
-
-        if (g_Config.verboseLogging)
-            LOG_INFO("module", "mod-autonomous-altbots: multibox {} completed quest {} with {} (giver {})",
-                     alt->GetName(), questId, main->GetName(), giver ? giverGuid.ToString() : "none on its map");
+            giver = TofuQuestVersions::FindGiver(alt, mine, true);
+        RewardAltQuest(main, alt, mine, giver, quest);
     }
 }
 
@@ -3284,11 +3336,46 @@ void GiveQuestStarterItem(Player* alt, Quest const* quest)
         }
 }
 
+// One alt's multibox accept, as WorldSession::HandleQuestgiverAcceptQuestOpcode would accept it at the giver (no walk, no
+// range check): AddQuestAndCheckCompletion with that giver, so the giver's accept scripts run, then the starter item and
+// the quest's source spell. With no giver the quest is added as a share would add it. mainQuest is set when the quest
+// is the alt's own class or faction copy of the main's quest.
+void AcceptAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver, Quest const* mainQuest)
+{
+    uint32 const questId = quest->GetQuestId();
+    alt->AddQuestAndCheckCompletion(quest, giver);
+    if (alt->GetQuestStatus(questId) == QUEST_STATUS_NONE)
+        return;
+    GiveQuestStarterItem(alt, quest);
+    if (quest->GetSrcSpell() > 0)
+        alt->CastSpell(alt, quest->GetSrcSpell(), true);
+
+    if (PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt))
+    {
+        if (mainQuest)
+        {
+            std::string const giverName = TofuQuestVersions::GiverName(giver);
+            altAI->TellMaster("Accepted " + ChatHelper::FormatQuest(quest) + " (the " +
+                              TofuQuestVersions::Label(mainQuest, quest) + " of your " +
+                              ChatHelper::FormatQuest(mainQuest) + (giverName.empty() ? "" : ", from " + giverName) +
+                              ").");
+        }
+        else
+            altAI->TellMaster("Accepted " + ChatHelper::FormatQuest(quest) + " (synced with you).");
+    }
+    if (mainQuest)
+        LOG_INFO("module", "mod-autonomous-altbots: multibox {} accepted quest {} as the {} of {}'s quest {} (giver {})",
+                 alt->GetName(), questId, TofuQuestVersions::Label(mainQuest, quest), main->GetName(),
+                 mainQuest->GetQuestId(), giver ? TofuQuestVersions::GiverName(giver) : "none on its map");
+    else if (g_Config.verboseLogging)
+        LOG_INFO("module", "mod-autonomous-altbots: multibox {} accepted quest {} with {} (giver {})", alt->GetName(),
+                 questId, main->GetName(), giver ? giver->GetGUID().ToString() : "none on its map");
+}
+
 // Multibox accept fallback: AcceptFallbackSeconds after the main accepted, each alt still without the quest (no share
-// reached it) accepts it as WorldSession::HandleQuestgiverAcceptQuestOpcode would at his giver (no walk, no range
-// check): AddQuestAndCheckCompletion with that giver, so the giver's accept scripts run, then the quest's source spell.
-// With the giver not on its map the quest is added as a share would add it. Bots that cannot take it stay silent (the
-// quest tally names them and says why).
+// reached it) accepts it (AcceptAltQuest) at his giver when that is on its map. With Multibox.Counterparts, an alt that
+// cannot take his quest for class or race takes its own listed copy (TofuQuestVersions) instead, from the copy's own
+// quest giver as if it stood next to it. Bots that cannot take it stay silent (the quest tally names them and says why).
 void MultiboxAcceptQuest(Player* main, Quest const* quest, ObjectGuid giverGuid)
 {
     uint32 const questId = quest->GetQuestId();
@@ -3299,22 +3386,20 @@ void MultiboxAcceptQuest(Player* main, Quest const* quest, ObjectGuid giverGuid)
     {
         if (alt->GetQuestStatus(questId) != QUEST_STATUS_NONE || quest->IsAutoComplete())
             continue;
-        if (!alt->CanTakeQuest(quest, false) || !alt->CanAddQuest(quest, false))
+        if (alt->CanTakeQuest(quest, false) && alt->CanAddQuest(quest, false))
+        {
+            AcceptAltQuest(main, alt, quest, AltQuestGiver(alt, giverGuid, questId, false), nullptr);
             continue;
-
-        Object* giver = AltQuestGiver(alt, giverGuid, questId, false);
-        alt->AddQuestAndCheckCompletion(quest, giver);
-        if (alt->GetQuestStatus(questId) == QUEST_STATUS_NONE)
+        }
+        if (!g_Config.multiboxCounterparts)
             continue;
-        GiveQuestStarterItem(alt, quest);
-        if (quest->GetSrcSpell() > 0)
-            alt->CastSpell(alt, quest->GetSrcSpell(), true);
-
-        if (PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt))
-            altAI->TellMaster("Accepted " + ChatHelper::FormatQuest(quest) + " (synced with you).");
-        if (g_Config.verboseLogging)
-            LOG_INFO("module", "mod-autonomous-altbots: multibox {} accepted quest {} with {} (giver {})",
-                     alt->GetName(), questId, main->GetName(), giver ? giverGuid.ToString() : "none on its map");
+        Quest const* mine = TofuQuestVersions::ForTake(alt, quest);
+        if (!mine || mine->IsAutoComplete())
+            continue;
+        Object* giver = AltQuestGiver(alt, giverGuid, mine->GetQuestId(), false);
+        if (!giver)
+            giver = TofuQuestVersions::FindGiver(alt, mine, false);
+        AcceptAltQuest(main, alt, mine, giver, quest);
     }
 }
 
@@ -3340,35 +3425,56 @@ void ProcessPendingAccepts()
     }
 }
 
+// Abandons a quest in the alt's log as WorldSession::HandleQuestLogRemoveQuest does for its slot (AbandonQuest leaves
+// the slot set). False when it is not in the log or its source item cannot be taken.
+bool AbandonAltQuest(Player* alt, uint32 questId)
+{
+    uint16 const slot = alt->FindQuestSlot(questId);
+    if (slot >= MAX_QUEST_LOG_SIZE)
+        return false;
+
+    if (!alt->TakeQuestSourceItem(questId, false))
+        return false;
+
+    if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
+    {
+        if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED))
+            alt->RemoveTimedQuest(questId);
+
+        if (quest->HasFlag(QUEST_FLAGS_FLAGS_PVP))
+        {
+            alt->pvpInfo.IsHostile = alt->pvpInfo.IsInHostileArea || alt->HasPvPForcingQuest();
+            alt->UpdatePvPState();
+        }
+    }
+
+    alt->AbandonQuest(questId);
+    alt->RemoveActiveQuest(questId);
+    alt->RemoveTimedAchievement(ACHIEVEMENT_TIMED_TYPE_QUEST, questId);
+    alt->SetQuestSlot(slot, 0);
+    alt->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_QUEST_ABANDONED, 1);
+    return true;
+}
+
+// Multibox abandon: alts with the quest abandon it; with Multibox.Counterparts an alt holding its own listed copy of it
+// (TofuQuestVersions) abandons that copy.
 void MultiboxAbandonQuest(Player* main, uint32 questId)
 {
+    Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
     for (Player* alt : MultiboxAltsOf(main))
     {
-        uint16 const slot = alt->FindQuestSlot(questId);
-        if (slot >= MAX_QUEST_LOG_SIZE)
-            continue;
-
-        if (!alt->TakeQuestSourceItem(questId, false))
-            continue;
-
-        // As WorldSession::HandleQuestLogRemoveQuest does for a quest-log slot (AbandonQuest leaves the slot set).
-        if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
+        if (alt->FindQuestSlot(questId) < MAX_QUEST_LOG_SIZE)
         {
-            if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED))
-                alt->RemoveTimedQuest(questId);
-
-            if (quest->HasFlag(QUEST_FLAGS_FLAGS_PVP))
-            {
-                alt->pvpInfo.IsHostile = alt->pvpInfo.IsInHostileArea || alt->HasPvPForcingQuest();
-                alt->UpdatePvPState();
-            }
+            AbandonAltQuest(alt, questId);
+            continue;
         }
-
-        alt->AbandonQuest(questId);
-        alt->RemoveActiveQuest(questId);
-        alt->RemoveTimedAchievement(ACHIEVEMENT_TIMED_TYPE_QUEST, questId);
-        alt->SetQuestSlot(slot, 0);
-        alt->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_QUEST_ABANDONED, 1);
+        if (!g_Config.multiboxCounterparts || !quest)
+            continue;
+        Quest const* mine = TofuQuestVersions::Held(alt, quest);
+        if (mine && AbandonAltQuest(alt, mine->GetQuestId()))
+            LOG_INFO("module", "mod-autonomous-altbots: multibox {} abandoned quest {} as the {} of {}'s quest {}",
+                     alt->GetName(), mine->GetQuestId(), TofuQuestVersions::Label(quest, mine), main->GetName(),
+                     questId);
     }
 }
 
@@ -3848,6 +3954,17 @@ public:
     }
 };
 
+// Pushes the quest version sets to the playerbots fork (TofuQuestVersions), read by multibox and by
+// mod-tofubots-adjustments' qnpc, qsync, and quest tally. Needs the quest templates, so it runs at startup and on a
+// config reload, not at the first config load. With Multibox.Counterparts off no set is pushed.
+void ApplyQuestVersions()
+{
+    TofuQuestVersions::SetSets(g_Config.multiboxCounterparts ? g_Config.multiboxQuestVersions
+                                                             : std::vector<std::vector<uint32>>{});
+    LOG_INFO("module", "mod-autonomous-altbots: quest versions {} ({} set(s) of class and faction copies)",
+             g_Config.multiboxCounterparts ? "enabled" : "disabled", TofuQuestVersions::SetCount());
+}
+
 class AutonomousAltBotsWorldScript : public WorldScript
 {
 public:
@@ -3858,9 +3975,11 @@ public:
     {
     }
 
-    void OnAfterConfigLoad(bool /*reload*/) override
+    void OnAfterConfigLoad(bool reload) override
     {
         LoadConfig();
+        if (reload)
+            ApplyQuestVersions();
         LOG_INFO(
             "module",
             "mod-autonomous-altbots v{}: {} (startup delay={}s, check interval={}s, logout {}s after the last player)",
@@ -3879,6 +3998,7 @@ public:
         LoadGoldKeeps();
         RegisterBotServices();
         BuildDepositExclusions();
+        ApplyQuestVersions();
         if (g_Config.hubEscapeEnable && g_Config.hubEscapeQuestTarget)
             BuildQuestNpcIndex();
         if (g_Config.hearthEnable)

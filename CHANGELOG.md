@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.32] - 2026-12-17 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- Quest versions for multibox (`Multibox.Counterparts`, off by default; `Multibox.QuestVersions`, needs playerbots fork `TofuQuestVersions`): some quests exist as class or faction copies (Once More Unto The Breach, Hero for death knights and the rest; the Argent Tournament champion dailies for Alliance and Horde, each for death knights and the rest). A multibox bot that cannot take the main's copy for its class or race now gets its own copy of the same set when he accepts (accept fallback), turns that copy in when he is rewarded, and abandons it when he abandons his, from any distance, as if that copy's own quest giver stood next to it: his giver when it also offers or takes the copy, else the copy's giver anywhere on the bot's map (its scripts run), else none (the bot casts the reward spell itself). The bot says which copy it took ("Accepted <quest> (the death knight version of your <quest>, from <giver>).", "Turned in <quest>, took ... (my death knight version of your <quest>, at <giver>)."), and Server.log gets one line per accept, turn-in, and abandon of a copy. The sets are pushed to the playerbots fork at startup and on `.reload config` (`ApplyQuestVersions`, log `mod-autonomous-altbots: quest versions enabled (<n> set(s) of class and faction copies)`), where mod-tofubots-adjustments' qnpc, qsync, and quest tally read them too.
+
+### Changed
+
+- The per-bot turn-in, accept, and abandon steps are functions of their own (`RewardAltQuest`, `AcceptAltQuest`, `AbandonAltQuest`); what a bot does with the main's own copy is unchanged.
+
 ## [1.0.1-tofu.31] - 2026-12-17 (Tofu Worldview fork, branch tofu)
 
 ### Added
