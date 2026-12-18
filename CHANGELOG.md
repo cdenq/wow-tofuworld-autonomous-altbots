@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.34] - 2026-12-18 (Tofu Worldview fork, branch tofu)
+
+### Fixed
+
+- The multibox sale and guild bank deposit skip items another module holds for the bot (needs playerbots fork `TofuAutonomousAlt::IsHeldItem`): a fishing bot of mod-tofubots-adjustments no longer sells the weapons it put away for its fishing pole, on its own bags-full trip or when the player opens a vendor or guild bank.
+
 ## [1.0.1-tofu.33] - 2026-12-17 (Tofu Worldview fork, branch tofu)
 
 ### Added

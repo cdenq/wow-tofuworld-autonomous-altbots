@@ -110,7 +110,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.33";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.34";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -4039,6 +4039,9 @@ void SellJunkFor(Player* alt, uint32& sold, uint32& money)
         // Kept items and profession tools (IsProfessionTool) are never sold.
         if (TofuAutonomousAlt::IsKeptItem(proto->ItemId))
             continue;
+        // Items another module holds for the bot (the weapons a fishing bot put away for its pole) are never sold.
+        if (TofuAutonomousAlt::IsHeldItem(alt, item))
+            continue;
         if (IsProfessionTool(proto))
             continue;
         if (!proto->SellPrice || proto->Class == ITEM_CLASS_QUEST)
@@ -4216,6 +4219,9 @@ void GuildBankDepositFor(Guild* guild, Player* alt, PlayerbotAI* altAI, uint32& 
     {
         ItemTemplate const* proto = item->GetTemplate();
         if (TofuAutonomousAlt::IsKeptItem(proto->ItemId))
+            continue;
+        // Items another module holds for the bot (the weapons a fishing bot put away for its pole) are never deposited.
+        if (TofuAutonomousAlt::IsHeldItem(alt, item))
             continue;
 
         // Usable consumables: keep ConsumableKeep of each, deposit the rest.
