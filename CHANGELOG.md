@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.35] - 2026-12-20 (Tofu Worldview fork, branch tofu)
+
+### Fixed
+
+- Multibox turn-ins clear the items the quest left behind (needs nothing new from the fork): the item the quest gave at accept (the Empty Picnic Basket of Mustard Dogs!, which the main uses up and the alt never does), quest items the quest drops, and the items that start a non-repeatable quest. Quest items (Quest class or quest-bound) go entirely; any other item the quest gave at accept goes by the count it gave. Items another quest in the alt's log uses are kept. The items a quest asks to bring are still taken by the core's own turn-in, the alt's own first and only the count asked for, so a surplus stays in its bags.
+- Multibox accepts take a quest from the alt's own starter item when it holds one (needs playerbots fork `TofuAutonomousAlt::FindQuestStarterItem`), so the core destroys that item as it did the main's, unless the quest needs it to be turned in.
+- Multibox restock (reagents and ammo) and the starter item given with an item-started quest fill existing stacks in any bag first, quivers and ammo pouches included (needs playerbots fork `TofuAutonomousAlt::StoreStacked`). Before, `StoreNewItemInBestSlots` put every purchase in the backpack only, as new stacks, and bought nothing once the backpack was full.
+
 ## [1.0.1-tofu.34] - 2026-12-18 (Tofu Worldview fork, branch tofu)
 
 ### Fixed

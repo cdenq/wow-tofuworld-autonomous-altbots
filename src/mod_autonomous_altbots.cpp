@@ -110,7 +110,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.34";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.35";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -3904,7 +3904,7 @@ void GiveQuestStarterItem(Player* alt, Quest const* quest)
     for (uint32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
         if (quest->RequiredItemId[i] == it->second)
         {
-            alt->StoreNewItemInBestSlots(it->second, std::max<uint32>(quest->RequiredItemCount[i], 1));
+            TofuAutonomousAlt::StoreStacked(alt, it->second, std::max<uint32>(quest->RequiredItemCount[i], 1));
             return;
         }
 }
@@ -4094,7 +4094,8 @@ uint32 MultiboxBuy(Player* alt, VendorItem const* vendorItem, ItemTemplate const
             broke = true;
             break;
         }
-        if (!HasRoomFor(alt, vendorItem->item, perBuy) || !alt->StoreNewItemInBestSlots(vendorItem->item, perBuy))
+        // Fills existing stacks in any bag (quiver and ammo pouch included) first, as a vendor purchase does.
+        if (!TofuAutonomousAlt::StoreStacked(alt, vendorItem->item, perBuy))
             break;
         alt->ModifyMoney(-static_cast<int32>(proto->BuyPrice));
         ++bought;
