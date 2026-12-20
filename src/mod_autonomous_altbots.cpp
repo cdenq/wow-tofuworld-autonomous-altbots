@@ -3916,6 +3916,10 @@ void GiveQuestStarterItem(Player* alt, Quest const* quest)
 void AcceptAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver, Quest const* mainQuest)
 {
     uint32 const questId = quest->GetQuestId();
+    // An alt that holds its own item that starts the quest accepts it from that item, as the main did from his: the
+    // item's accept script runs and the core destroys the item unless the quest needs it to be turned in.
+    if (Item* ownStarter = TofuAutonomousAlt::FindQuestStarterItem(alt, questId))
+        giver = ownStarter;
     alt->AddQuestAndCheckCompletion(quest, giver);
     if (alt->GetQuestStatus(questId) == QUEST_STATUS_NONE)
         return;
