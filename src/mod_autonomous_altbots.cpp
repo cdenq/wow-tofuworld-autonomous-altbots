@@ -93,6 +93,7 @@
 
 #include <algorithm>
 #include <random>
+#include <shared_mutex>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -110,7 +111,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.35";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.36";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -2691,7 +2692,11 @@ void RecruitGankers()
 
     uint32 const botCount = sRandomPlayerbotMgr.GetMaxAllowedBotCount();
     if (!botCount || !g_Config.gankRandomBotPct)
+    {
+        LOG_INFO("module", "mod-autonomous-altbots: ganker recruitment skipped: {}",
+                 !botCount ? "the random-bot count reads 0" : "Gank.RandomBotPct is 0");
         return;
+    }
 
     std::vector<GankCandidate> all;
     if (QueryResult result = CharacterDatabase.Query(
@@ -2884,12 +2889,25 @@ void ProcessGankRecruitment(uint32 diff)
     sinceCheck = 0;
 
     std::size_t const setSize = sRandomPlayerbotMgr.TofuBotSet().size();
+    uint32 const botCount = sRandomPlayerbotMgr.GetMaxAllowedBotCount();
+    bool const timedOut = g_GankRecruitWaitMs >= 5 * MINUTE * IN_MILLISECONDS;
+    if ((!setSize || setSize < botCount) && !timedOut)
+        return;
+
+    // Once a minute while it keeps waiting past 5 minutes with no bot set (playerbots off, or no real player yet).
     if (!setSize)
+    {
+        static uint32 lastNote = 0;
+        if (!lastNote || g_GankRecruitWaitMs - lastNote >= MINUTE * IN_MILLISECONDS)
+        {
+            lastNote = g_GankRecruitWaitMs;
+            LOG_INFO("module", "mod-autonomous-altbots: ganker recruitment waits: the random-bot set is empty");
+        }
         return;
+    }
 
-    if (setSize < sRandomPlayerbotMgr.GetMaxAllowedBotCount() && g_GankRecruitWaitMs < 5 * MINUTE * IN_MILLISECONDS)
-        return;
-
+    LOG_INFO("module", "mod-autonomous-altbots: ganker recruitment starts ({} random bot(s) in the set, count {})",
+             setSize, botCount);
     RecruitGankers();
 }
 
@@ -2934,15 +2952,22 @@ void ProcessGankers(bool active)
 
     // Random and addclass bots never take a challenge, so they are skipped (reading their settings would also give
     // each of them a mod-challenge-modes row at its next save).
+    // Every character in the world, bots included: playerbots never registers its bot sessions with the session
+    // manager, so the session list holds only game clients (tofu.36; before, no random ganker was ever seen and no bot
+    // was ever a victim). The player registry is read under its lock, as the core's /who list does; the pointers are
+    // used on the world thread, where players are added and removed.
     std::vector<Player*> world;
+    {
+        std::shared_lock lock(*HashMapHolder<Player>::GetLock());
+        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+            if (player && player->IsInWorld())
+                world.push_back(player);
+    }
+
     std::vector<ObjectGuid::LowType> hardcore;
     std::vector<Player*> randomGankerBots;
-    for (auto const& [accountId, session] : sWorldSessionMgr->GetAllSessions())
+    for (Player* player : world)
     {
-        Player* player = session ? session->GetPlayer() : nullptr;
-        if (!player || !player->IsInWorld())
-            continue;
-        world.push_back(player);
         if (sRandomPlayerbotMgr.IsRandomBot(player))
         {
             uint32 const guildId = player->GetGuildId();

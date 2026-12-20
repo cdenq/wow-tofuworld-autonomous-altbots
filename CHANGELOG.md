@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.36] - 2026-12-20 (Tofu Worldview fork, branch tofu)
+
+### Fixed
+
+- Gankers never saw bots: `ProcessGankers` built its list of characters in the world from `sWorldSessionMgr->GetAllSessions()`, which holds only game clients (playerbots never registers its bot sessions there). No random-bot map ganker or assassin was ever found, so none ever hunted, and no bot was ever a victim for any ganker (alts included). The list now comes from `ObjectAccessor::GetPlayers()` under `HashMapHolder<Player>::GetLock()`, as the core's /who list reads it. `AnyRealPlayerInWorld` still reads the session list.
+- Ganker recruitment no longer stops without a log line: `ganker recruitment starts (<n> random bot(s) in the set, count <c>)`, `ganker recruitment skipped: the random-bot count reads 0|Gank.RandomBotPct is 0`, and, once a minute after 5 minutes with no random-bot set, `ganker recruitment waits: the random-bot set is empty`.
+
 ## [1.0.1-tofu.35] - 2026-12-20 (Tofu Worldview fork, branch tofu)
 
 ### Fixed
