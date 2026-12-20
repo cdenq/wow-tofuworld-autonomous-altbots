@@ -3630,6 +3630,78 @@ std::string GiveRequiredQuestItems(Player* alt, Quest const* quest)
     return {};
 }
 
+// True when another quest in the alt's log (not excludeQuestId) gives, asks for, or drops the item.
+bool OtherQuestUsesItem(Player* alt, uint32 itemId, uint32 excludeQuestId)
+{
+    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    {
+        uint32 const questId = alt->GetQuestSlotQuestId(slot);
+        if (!questId || questId == excludeQuestId)
+            continue;
+        Quest const* other = sObjectMgr->GetQuestTemplate(questId);
+        if (!other)
+            continue;
+        if (other->GetSrcItemId() == itemId)
+            return true;
+        for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+            if (other->RequiredItemId[i] == itemId)
+                return true;
+        for (uint8 i = 0; i < QUEST_SOURCE_ITEM_IDS_COUNT; ++i)
+            if (other->ItemDrop[i] == itemId)
+                return true;
+    }
+    return false;
+}
+
+// After an alt's multibox turn-in, the items its quest left behind go, as they went for the main by using them: the
+// player uses the item the quest gives at accept (the Empty Picnic Basket of Mustard Dogs!) to make what he turns in,
+// while the alt is given the finished item, so its own copy would stay in its bags for good. RewardQuest itself takes
+// the items the quest asks to bring (the alt's own first, the count the quest asks for, so a surplus stays) and its
+// drop counts; this takes the rest. Quest items (Quest class or quest-bound) the quest gives, drops, or starts from go
+// entirely; any other item the quest gave at accept goes by the count it gave. Nothing another quest in its log uses is
+// touched, nor the item that starts a repeatable quest.
+void ClearLeftoverQuestItems(Player* alt, Quest const* quest)
+{
+    uint32 const questId = quest->GetQuestId();
+    auto const isQuestItem = [](ItemTemplate const* proto)
+    { return proto->Class == ITEM_CLASS_QUEST || proto->Bonding == BIND_QUEST_ITEM; };
+    auto const clear = [&](uint32 itemId, uint32 nonQuestCount)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+        if (!proto || OtherQuestUsesItem(alt, itemId, questId))
+            return;
+        uint32 const held = alt->GetItemCount(itemId, false);
+        uint32 const count = std::min(held, isQuestItem(proto) ? held : nonQuestCount);
+        if (!count)
+            return;
+        alt->DestroyItemCount(itemId, count, true);
+        if (g_Config.verboseLogging)
+            LOG_INFO("module", "mod-autonomous-altbots: multibox {} cleared {} x{} left over from quest {}",
+                     alt->GetName(), itemId, count, questId);
+    };
+
+    if (uint32 const srcItem = quest->GetSrcItemId())
+        clear(srcItem, std::max<uint32>(quest->GetSrcItemCount(), 1));
+    for (uint8 i = 0; i < QUEST_SOURCE_ITEM_IDS_COUNT; ++i)
+        if (quest->ItemDrop[i])
+            clear(quest->ItemDrop[i], 0);  // non-quest drop items: RewardQuest already took its count
+
+    if (quest->IsRepeatable())
+        return;
+    static std::unordered_multimap<uint32, uint32> starters;  // quest id -> items that start it; world thread only
+    static bool built = false;
+    if (!built)
+    {
+        for (auto const& [itemId, proto] : *sObjectMgr->GetItemTemplateStore())
+            if (proto.StartQuest)
+                starters.emplace(proto.StartQuest, itemId);
+        built = true;
+    }
+    auto const [first, last] = starters.equal_range(questId);
+    for (auto it = first; it != last; ++it)
+        clear(it->second, 0);
+}
+
 // Why CanRewardQuest refused the alt, checked in the core's order, as a line for the master.
 std::string TurnInBlocker(Player* alt, Quest const* quest, uint32 choice)
 {
@@ -3713,6 +3785,7 @@ void RewardAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver
     }
 
     alt->RewardQuest(quest, choice, giver ? giver : alt, false);
+    ClearLeftoverQuestItems(alt, quest);
     if (!giver)
         CastRewardSpellWithoutGiver(alt, quest);
 
