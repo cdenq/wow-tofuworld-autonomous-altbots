@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.37] - 2026-12-21 (Tofu Worldview fork, branch tofu)
+
+### Fixed
+
+- Guild bank items no longer stay invisible until a `/reload`: every tab request (`CMSG_GUILD_BANK_QUERY_TAB`) that does not ask for the full contents is now answered with the whole tab, for every player and whatever the multibox settings. The 3.3.5a client asks for a tab's full contents only until its first update for that tab, and a one-slot update counts (an alt's deposit as the bank opens, a guild member moving an item), after which the core answered with no items at all. The bank range check stays as in the core handler, and the core still checks the tab and the view right.
+
 ## [1.0.1-tofu.36] - 2026-12-20 (Tofu Worldview fork, branch tofu)
 
 ### Fixed

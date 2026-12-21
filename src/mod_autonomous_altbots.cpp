@@ -111,7 +111,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.36";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.37";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -4496,6 +4496,28 @@ void ProcessMultibox()
     }
 }
 
+// Sends the whole tab for a CMSG_GUILD_BANK_QUERY_TAB (bank guid, tab, full update) that does not ask for it. Returns false when the core should handle the packet itself.
+// The client asks for a tab's full contents only until its first update for that tab, and an update of one slot counts; the core answers a request without full update with no items at all. So an item moved in a tab not viewed yet left the tab's other items invisible until a /reload.
+// Runs on the world thread right before the core handler (PROCESS_THREADUNSAFE), with that handler's checks; SendBankTabData checks the tab and the view right.
+bool AnswerGuildBankTab(WorldSession* session, WorldPacket const& packet)
+{
+    constexpr std::size_t TAB_POS = sizeof(uint64);
+    constexpr std::size_t FULL_UPDATE_POS = TAB_POS + sizeof(uint8);
+    if (packet.size() < FULL_UPDATE_POS + sizeof(uint8) || packet.read<uint8>(FULL_UPDATE_POS))
+        return false;
+
+    Player* player = session ? session->GetPlayer() : nullptr;
+    if (!player || !player->GetGameObjectIfCanInteractWith(ObjectGuid(packet.read<uint64>(0)), GAMEOBJECT_TYPE_GUILD_BANK))
+        return false;
+
+    Guild* guild = player->GetGuild();
+    if (!guild)
+        return false;
+
+    guild->SendBankTabData(session, packet.read<uint8>(TAB_POS), true);
+    return true;
+}
+
 class AutonomousAltBotsServerScript : public ServerScript
 {
 public:
@@ -4504,9 +4526,13 @@ public:
     {
     }
 
-    // Any thread: notes that a real player opened the guild bank (CMSG_GUILD_BANKER_ACTIVATE: bank guid, full update).
+    // Answers a guild bank tab request in full (AnswerGuildBankTab). Otherwise only notes, from any thread, the quest giver a real player used and that he opened the guild bank (CMSG_GUILD_BANKER_ACTIVATE: bank guid, full update).
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
+        // For every player, whatever the multibox settings. False: the core handler must not answer it again.
+        if (packet.GetOpcode() == CMSG_GUILD_BANK_QUERY_TAB)
+            return !AnswerGuildBankTab(session, packet);
+
         // The giver of a quest he accepts or turns in (guid, quest id, ...), for the multibox quest steps.
         uint16 const opcode = packet.GetOpcode();
         if ((opcode == CMSG_QUESTGIVER_ACCEPT_QUEST || opcode == CMSG_QUESTGIVER_CHOOSE_REWARD) &&
