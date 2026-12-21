@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.40] - 2026-12-21 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- Bot reports follow the report standard of the playerbots fork (`src/Bot/TofuBotReport.h`): a multibox turn-in leaves its result for the main's turn-in summary (mod-tofubots-adjustments' quest tally) through `TofuBotReport::Add`: `Not enough gold` (amount), `Bags full`, `Already turned in today` (this week, month, season, or for good), `Daily quest limit reached`, `No bag room for the quest items`, or `Could not turn it in`; equipped rewards go to its `Equipped upgrades` line (`TofuBotReport::AddNote`). The alt's own line is still told and, while the tally's round is open, written to Server.log instead of chat.
+- Errand lines with a varying part go through `TofuBotReport::Say`, so several alts with the same result share one line: `Need more gold to train spells` or `professions` (amount), `Bags full, could not restock` (item), the guild bank gold and item lines (amounts).
+
+### Fixed
+
+- A multibox turn-in whose fixed reward item was no upgrade stopped at it: the rest of the turn-in (its line, the upgrade check of any later fixed reward, and the quest versions log line) was skipped. It now skips only that item.
+
 ## [1.0.1-tofu.39] - 2026-12-21 (Tofu Worldview fork, branch tofu)
 
 ### Changed

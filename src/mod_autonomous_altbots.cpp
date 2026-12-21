@@ -90,6 +90,7 @@
 #include "WorldSessionMgr.h"
 #include "DBCStores.h"
 #include "ObjectMgr.h"
+#include "TofuBotReport.h"
 
 #include <algorithm>
 #include <random>
@@ -111,7 +112,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.39";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.40";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -3753,6 +3754,30 @@ std::string TurnInBlocker(Player* alt, Quest const* quest, uint32 choice)
     return "I cannot complete " + questName + " yet.";
 }
 
+// Report standard (playerbots fork TofuBotReport.h): the alt's result for the main's turn-in summary (mod-tofubots-adjustments' quest tally), keyed by the main's quest. The alt still tells its line; while the tally's round is open the channel writes it to Server.log instead of chat.
+void ReportTurnIn(Player* main, Player* alt, Quest const* quest, Quest const* mainQuest, std::string const& result,
+                  std::string const& detail = "")
+{
+    if (!main)
+        return;
+    TofuBotReport::Add(main->GetGUID(), TofuBotReport::QuestKey((mainQuest ? mainQuest : quest)->GetQuestId()),
+                       alt->GetName(), result, detail);
+}
+
+// RepeatBlocker as a short result for the report.
+std::string RepeatResult(Player* alt, Quest const* quest)
+{
+    if (!alt->SatisfyQuestDay(quest, false))
+        return alt->IsDailyQuestDone(quest->GetQuestId()) ? "Already turned in today" : "Daily quest limit reached";
+    if (!alt->SatisfyQuestWeek(quest, false))
+        return "Already turned in this week";
+    if (!alt->SatisfyQuestMonth(quest, false))
+        return "Already turned in this month";
+    if (!alt->SatisfyQuestSeasonal(quest, false))
+        return "Already turned in this season";
+    return "Already turned in";
+}
+
 // One alt's multibox turn-in of a quest in its log, rewarded as WorldSession::HandleQuestgiverChooseRewardOpcode would
 // reward it at the giver (no walk, no range check): the same RewardQuest (XP, gold, reputation, items, spells, titles,
 // mail, achievement and statistic criteria), the Alterac Valley hook, and the giver's quest reward scripts. Its reward
@@ -3768,6 +3793,7 @@ void RewardAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver
 
     if (quest->GetRewOrReqMoney() < 0 && !alt->HasEnoughMoney(-quest->GetRewOrReqMoney()))
     {
+        ReportTurnIn(main, alt, quest, mainQuest, "Not enough gold", ChatHelper::formatMoney(-quest->GetRewOrReqMoney()));
         altAI->TellMaster("I need " + ChatHelper::formatMoney(-quest->GetRewOrReqMoney()) + " to complete " +
                           questName + ".");
         return;
@@ -3781,6 +3807,7 @@ void RewardAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver
         room = room && HasRoomFor(alt, quest->RewardItemId[i], quest->RewardItemIdCount[i]);
     if (!room)
     {
+        ReportTurnIn(main, alt, quest, mainQuest, "Bags full");
         altAI->TellMaster("My bags are full, so I could not complete " + questName + ".");
         return;
     }
@@ -3788,6 +3815,7 @@ void RewardAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver
     // A daily done today (or the daily limit), a weekly done this week, and the like: say so before giving anything.
     if (std::string const repeat = RepeatBlocker(alt, quest); !repeat.empty())
     {
+        ReportTurnIn(main, alt, quest, mainQuest, RepeatResult(alt, quest));
         altAI->TellMaster(repeat);
         return;
     }
@@ -3796,6 +3824,7 @@ void RewardAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver
     // complete, and the items it asks to bring are given, so RewardQuest takes them as at a normal turn-in.
     if (std::string const blocker = GiveRequiredQuestItems(alt, quest); !blocker.empty())
     {
+        ReportTurnIn(main, alt, quest, mainQuest, "No bag room for the quest items");
         altAI->TellMaster(blocker);
         return;
     }
@@ -3805,6 +3834,7 @@ void RewardAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver
 
     if (!alt->CanRewardQuest(quest, choice, false))
     {
+        ReportTurnIn(main, alt, quest, mainQuest, "Could not turn it in");
         altAI->TellMaster(TurnInBlocker(alt, quest, choice));
         return;
     }
@@ -3852,18 +3882,34 @@ void RewardAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver
     bool const chosenWorn = upgrade && chosenProto && isWorn(chosenItem);
 
     std::string message = "Turned in " + questName;
+    std::vector<std::string> equipped;  // for the report's "Equipped upgrades" line
     if (chosenProto)
         message += ", took " + ChatHelper::FormatItem(chosenProto) + (chosenWorn ? " and equipped it" : "");
+    if (chosenWorn)
+        equipped.push_back(ChatHelper::FormatItem(chosenProto));
     StatsWeightCalculator calculator(alt);
     for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
     {
         ItemTemplate const* fixed =
             quest->RewardItemId[i] ? sObjectMgr->GetItemTemplate(quest->RewardItemId[i]) : nullptr;
+        // A fixed reward that is no upgrade is skipped (before tofu.40 this returned, which dropped the rest of the
+        // turn-in report and any later fixed reward's upgrade check).
         if (!fixed || RewardUpgradeGain(alt, altAI, calculator, fixed) <= 0.0f)
-            return;
+            continue;
         EquipAction(altAI).EquipItems({ fixed->ItemId });
         if (isWorn(fixed->ItemId))
+        {
             message += ", equipped " + ChatHelper::FormatItem(fixed);
+            equipped.push_back(ChatHelper::FormatItem(fixed));
+        }
+    }
+    if (main && !equipped.empty())
+    {
+        std::string items;
+        for (std::string const& item : equipped)
+            items += (items.empty() ? "" : ", ") + item;
+        TofuBotReport::AddNote(main->GetGUID(), TofuBotReport::QuestKey((mainQuest ? mainQuest : quest)->GetQuestId()),
+                               "Equipped upgrades", alt->GetName(), items);
     }
     if (mainQuest)
     {
@@ -4112,8 +4158,8 @@ void MultiboxTrainer(Player* main, Creature* npc)
             continue;
 
         if (shortfall)
-            GET_PLAYERBOT_AI(alt)->TellMaster("I need " + ChatHelper::formatMoney(shortfall) + " more to train" +
-                                               (classTrainer ? " my spells." : " my profession."));
+            TofuBotReport::Say(alt, classTrainer ? "Need more gold to train spells" : "Need more gold to train professions",
+                               ChatHelper::formatMoney(shortfall));
     }
 }
 
@@ -4149,8 +4195,7 @@ uint32 MultiboxBuy(Player* alt, VendorItem const* vendorItem, ItemTemplate const
                  alt->GetName(), proto->ItemId, proto->Name1, bought * perBuy, wanted, bought * proto->BuyPrice);
     if (bagsFull)
     {
-        if (PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt))
-            altAI->TellMaster("My bags are full, so I could not restock " + ChatHelper::FormatItem(proto) + ".");
+        TofuBotReport::Say(alt, "Bags full, could not restock", ChatHelper::FormatItem(proto));
         LOG_INFO("playerbots",
                  "mod-autonomous-altbots: multibox {} has no bag room to restock {} ({}): bought {} of {}",
                  alt->GetName(), proto->ItemId, proto->Name1, bought * perBuy, wanted);
@@ -4303,7 +4348,7 @@ void MultiboxVendor(Player* main, Creature* npc)
 // Moves the alt's gold to its keep amount, as Jamba-Trade does for a client at the guild bank: everything above the
 // amount is deposited; below it, the difference is withdrawn (capped by the bank's balance; the core refuses more than
 // the rank's daily gold limit). Characters with no setting, or a setting that is off, are left alone.
-void MultiboxGuildBankGold(Guild* guild, Player* alt, PlayerbotAI* altAI)
+void MultiboxGuildBankGold(Guild* guild, Player* alt)
 {
     Optional<uint32> const keep = GoldKeepFor(alt->GetGUID().GetCounter());
     WorldSession* session = alt->GetSession();
@@ -4318,7 +4363,7 @@ void MultiboxGuildBankGold(Guild* guild, Player* alt, PlayerbotAI* altAI)
         guild->HandleMemberDepositMoney(session, amount);
         if (guild->GetTotalBankMoney() == before)
         {
-            altAI->TellMaster("I could not deposit " + FormatGold(amount) + ": the guild bank cannot hold more gold.");
+            TofuBotReport::Say(alt, "Could not deposit gold, the guild bank is at its gold limit", FormatGold(amount));
             return;
         }
         LOG_INFO("module", "mod-autonomous-altbots: multibox {} deposited {} in the guild bank (keeps {})",
@@ -4330,16 +4375,14 @@ void MultiboxGuildBankGold(Guild* guild, Player* alt, PlayerbotAI* altAI)
         uint32 const amount = static_cast<uint32>(std::min<uint64>(need, guild->GetTotalBankMoney()));
         if (!amount || !guild->HandleMemberWithdrawMoney(session, amount))
         {
-            altAI->TellMaster("I could not withdraw " + FormatGold(need) +
-                              " to reach " + FormatGold(*keep) +
-                              ": the guild bank has no gold, or my rank's daily gold limit is too low.");
+            TofuBotReport::Say(alt, "Could not withdraw gold (the guild bank has none, or the rank's daily limit is too low)",
+                               FormatGold(need));
             return;
         }
         LOG_INFO("module", "mod-autonomous-altbots: multibox {} withdrew {} from the guild bank (keeps {})",
                  alt->GetName(), FormatGold(amount), FormatGold(*keep));
         if (amount < need)
-            altAI->TellMaster("The guild bank had only " + FormatGold(amount) + " of the " + FormatGold(need) +
-                              " I needed.");
+            TofuBotReport::Say(alt, "Guild bank short of gold", FormatGold(amount) + " of " + FormatGold(need));
     }
 }
 
@@ -4347,7 +4390,7 @@ void MultiboxGuildBankGold(Guild* guild, Player* alt, PlayerbotAI* altAI)
 // ammo, class reagents, profession tools, quest items, temporary items, consumables it can use, and gear it would
 // equip; then, with Multibox.GuildBankGold, moves its gold to its keep amount. `deposited` and `failed` count items.
 // World thread.
-void GuildBankDepositFor(Guild* guild, Player* alt, PlayerbotAI* altAI, uint32& deposited, uint32& failed)
+void GuildBankDepositFor(Guild* guild, Player* alt, uint32& deposited, uint32& failed)
 {
     std::unordered_set<uint32> const reagents = ClassReagents(alt);
     std::unordered_map<uint32, uint32> keepLeft;  // per kept consumable: how many more stay in its bags
@@ -4413,15 +4456,15 @@ void GuildBankDepositFor(Guild* guild, Player* alt, PlayerbotAI* altAI, uint32& 
     }
 
     if (failed)
-        altAI->TellMaster("I could not deposit " + std::to_string(failed) +
-                          " items: the guild bank tabs are full or my rank cannot deposit there.");
+        TofuBotReport::Say(alt, "Could not deposit items (tabs full, or the rank cannot deposit)",
+                           std::to_string(failed) + " items");
 
     if (g_Config.verboseLogging)
         LOG_INFO("module", "mod-autonomous-altbots: multibox {} deposited {} of {} items in the guild bank",
                  alt->GetName(), deposited, toDeposit.size());
 
     if (g_Config.multiboxGuildBankGold)
-        MultiboxGuildBankGold(guild, alt, altAI);
+        MultiboxGuildBankGold(guild, alt);
 }
 
 // Deposits for each of the main's alts in his guild (GuildBankDepositFor).
@@ -4441,7 +4484,7 @@ void MultiboxGuildBank(Player* main)
         }
         uint32 deposited = 0;
         uint32 failed = 0;
-        GuildBankDepositFor(guild, alt, altAI, deposited, failed);
+        GuildBankDepositFor(guild, alt, deposited, failed);
     }
 }
 
@@ -4470,7 +4513,7 @@ void RegisterBotServices()
             }
             if (g_Config.multiboxGuildBankTabs.empty())
                 return false;
-            GuildBankDepositFor(guild, bot, botAI, deposited, failed);
+            GuildBankDepositFor(guild, bot, deposited, failed);
             return true;
         });
 }
