@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.39] - 2026-12-21 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- Multibox restock says "My bags are full, so I could not restock <item>." when an item stops for lack of bag room (before, it stopped silently), and writes Playerbots.log lines (category `playerbots`) for every restock purchase, a stop for full bags, and a stop for gold.
+- The quest item lines of tofu.35 always go to Playerbots.log (category `playerbots`, before `module` with VerboseLogging only): items given for a turn-in (with what the bot already held), leftovers cleared after a turn-in, and an accept from the bot's own starter item (used up or kept).
+
 ## [1.0.1-tofu.38] - 2026-12-21 (Tofu Worldview fork, branch tofu)
 
 ### Added

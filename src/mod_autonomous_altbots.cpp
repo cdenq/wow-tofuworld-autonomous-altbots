@@ -111,7 +111,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.38";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.39";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -3650,9 +3650,8 @@ std::string GiveRequiredQuestItems(Player* alt, Quest const* quest)
             return "My bags have no room for " + itemName + ", which " + ChatHelper::FormatQuest(quest) +
                    " needs, so I could not complete it.";
 
-        if (g_Config.verboseLogging)
-            LOG_INFO("module", "mod-autonomous-altbots: multibox {} was given {} x{} for quest {}", alt->GetName(),
-                     itemId, needed - held, quest->GetQuestId());
+        LOG_INFO("playerbots", "mod-autonomous-altbots: multibox {} was given {} ({}) x{} for quest {} (held {})",
+                 alt->GetName(), itemId, proto->Name1, needed - held, quest->GetQuestId(), held);
     }
     return {};
 }
@@ -3702,9 +3701,8 @@ void ClearLeftoverQuestItems(Player* alt, Quest const* quest)
         if (!count)
             return;
         alt->DestroyItemCount(itemId, count, true);
-        if (g_Config.verboseLogging)
-            LOG_INFO("module", "mod-autonomous-altbots: multibox {} cleared {} x{} left over from quest {}",
-                     alt->GetName(), itemId, count, questId);
+        LOG_INFO("playerbots", "mod-autonomous-altbots: multibox {} cleared {} ({}) x{} left over from quest {}",
+                 alt->GetName(), itemId, proto->Name1, count, questId);
     };
 
     if (uint32 const srcItem = quest->GetSrcItemId())
@@ -3945,11 +3943,21 @@ void AcceptAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver
     uint32 const questId = quest->GetQuestId();
     // An alt that holds its own item that starts the quest accepts it from that item, as the main did from his: the
     // item's accept script runs and the core destroys the item unless the quest needs it to be turned in.
+    uint32 ownStarterId = 0;
     if (Item* ownStarter = TofuAutonomousAlt::FindQuestStarterItem(alt, questId))
+    {
         giver = ownStarter;
+        ownStarterId = ownStarter->GetEntry();
+    }
+    uint32 const starterHeld = ownStarterId ? alt->GetItemCount(ownStarterId, false) : 0;
     alt->AddQuestAndCheckCompletion(quest, giver);
     if (alt->GetQuestStatus(questId) == QUEST_STATUS_NONE)
         return;
+    if (ownStarterId)
+        LOG_INFO("playerbots",
+                 "mod-autonomous-altbots: multibox {} accepted quest {} from its own starter item {} ({})",
+                 alt->GetName(), questId, ownStarterId,
+                 alt->GetItemCount(ownStarterId, false) < starterHeld ? "used up" : "kept, the quest needs it");
     GiveQuestStarterItem(alt, quest);
     if (quest->GetSrcSpell() > 0)
         alt->CastSpell(alt, quest->GetSrcSpell(), true);
@@ -4110,23 +4118,47 @@ void MultiboxTrainer(Player* main, Creature* npc)
 }
 
 // Buys `units` purchases of a vendor item without walking there (the alt pays the list price).
+// Each restock line also goes to Playerbots.log; a stop for full bags is told to the master per item.
 uint32 MultiboxBuy(Player* alt, VendorItem const* vendorItem, ItemTemplate const* proto, uint32 units, bool& broke)
 {
     uint32 bought = 0;
+    bool bagsFull = false;
+    bool poor = false;
     uint32 const perBuy = std::max<uint32>(proto->BuyCount, 1);
     for (uint32 i = 0; i < units; ++i)
     {
         if (proto->BuyPrice && !alt->HasEnoughMoney(proto->BuyPrice))
         {
             broke = true;
+            poor = true;
             break;
         }
         // Fills existing stacks in any bag (quiver and ammo pouch included) first, as a vendor purchase does.
         if (!TofuAutonomousAlt::StoreStacked(alt, vendorItem->item, perBuy))
+        {
+            bagsFull = true;
             break;
+        }
         alt->ModifyMoney(-static_cast<int32>(proto->BuyPrice));
         ++bought;
     }
+
+    uint32 const wanted = units * perBuy;
+    if (bought)
+        LOG_INFO("playerbots", "mod-autonomous-altbots: multibox {} restocked {} ({}) x{} of {} wanted for {} copper",
+                 alt->GetName(), proto->ItemId, proto->Name1, bought * perBuy, wanted, bought * proto->BuyPrice);
+    if (bagsFull)
+    {
+        if (PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt))
+            altAI->TellMaster("My bags are full, so I could not restock " + ChatHelper::FormatItem(proto) + ".");
+        LOG_INFO("playerbots",
+                 "mod-autonomous-altbots: multibox {} has no bag room to restock {} ({}): bought {} of {}",
+                 alt->GetName(), proto->ItemId, proto->Name1, bought * perBuy, wanted);
+    }
+    if (poor)
+        LOG_INFO("playerbots",
+                 "mod-autonomous-altbots: multibox {} ran out of gold restocking {} ({}): bought {} of {}",
+                 alt->GetName(), proto->ItemId, proto->Name1, bought * perBuy, wanted);
     return bought;
 }
 
