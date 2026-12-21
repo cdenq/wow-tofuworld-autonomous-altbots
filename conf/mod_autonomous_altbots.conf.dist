@@ -244,6 +244,12 @@ AutonomousAltBots.Hearth.MaxInnDistance = 1500
 #                   set per character with .autoalt goldkeep <character> <gold|off>; the TofuSetup addon sends every
 #                   character's Jamba "Adjust Toon Money While Visiting The Guild Bank" setting at each login. A
 #                   character with no amount, or off, keeps its gold.
+#   TakeLead      - 1 = who leads a party or raid: the player who logs in while no other member plays on a game client
+#                   (bots do not count), and the first player to bring altbots into it (by bringing them online or
+#                   inviting them), even when another player leads. That happens once: after it, lead moves only by hand,
+#                   to a player or a bot. It starts over when the group empties or disbands; the second rule also when
+#                   the player who used it logs out while still leading. Battleground, Wintergrasp, and Dungeon Finder
+#                   groups are left alone. Needs Multibox.Enable. 0 = off
 # Bots whisper him when they lack gold, bag space, quest log room, or guild bank room or rights.
 AutonomousAltBots.Multibox.Enable = 0
 AutonomousAltBots.Multibox.Quests = 1
@@ -260,6 +266,7 @@ AutonomousAltBots.Multibox.GuildBankTabs = "1,2"
 AutonomousAltBots.Multibox.ConsumableKeep = 20
 AutonomousAltBots.Multibox.Gear = 0
 AutonomousAltBots.Multibox.GuildBankGold = 0
+AutonomousAltBots.Multibox.TakeLead = 0
 
 # Gankers hunt PvP-flagged enemy players. Random bots: once per start the module keeps RandomBotPct of the random-bot
 # count (split by faction like the bot population) in two cross-faction guilds, created if missing with an online random

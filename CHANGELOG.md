@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.38] - 2026-12-21 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- Group lead (`AutonomousAltBots.Multibox.TakeLead`, off by default, needs `Multibox.Enable`): the player who logs in while no other member of his party or raid plays on a game client gets lead, and the first player to bring altbots into a group gets lead once, also from another player. After that lead moves only by hand. Battleground, Wintergrasp, and Dungeon Finder groups are left alone. The playerbots fork's `ResetAiAction` change of the same day keeps a leader change from resetting the bots' strategies.
+
 ## [1.0.1-tofu.37] - 2026-12-21 (Tofu Worldview fork, branch tofu)
 
 ### Fixed

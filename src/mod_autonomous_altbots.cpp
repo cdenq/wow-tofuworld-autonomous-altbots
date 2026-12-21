@@ -111,7 +111,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.37";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.38";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -189,6 +189,7 @@ struct AutonomousAltConfig
     uint32 multiboxConsumableKeep = 20;                   // usable consumables kept per item; 0 = no limit
     bool multiboxGear = false;  // equip upgrades from loot, rolls, and every quest reward at once; never unbound BoE
     bool multiboxGuildBankGold = false;  // at the guild bank, deposit or withdraw gold to each bot's keep amount
+    bool multiboxTakeLead = false;  // the first player back online, and the first to bring altbots, get the group lead
 
     // Gankers: random bots in the two ganker guilds, and autonomous alts with the gank role, hunt PvP-flagged enemy
     // players (the rule is in the playerbots fork).
@@ -457,6 +458,7 @@ void LoadConfig()
     g_Config.multiboxConsumableKeep = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Multibox.ConsumableKeep", 20);
     g_Config.multiboxGear = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Gear", false);
     g_Config.multiboxGuildBankGold = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.GuildBankGold", false);
+    g_Config.multiboxTakeLead = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.TakeLead", false);
     g_Config.multiboxGuildBankTabs.clear();
     std::string const bankTabs = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Multibox.GuildBankTabs", "1,2");
     for (std::string_view token : Acore::Tokenize(bankTabs, ',', false))
@@ -4441,8 +4443,124 @@ void RegisterBotServices()
         });
 }
 
+// Group lead (Multibox.TakeLead). The player who logs in while no other member's game client is online leads the group; the first player whose altbots come online in it, or join it, leads it too, once. After that lead only moves by hand, until the group empties or disbands, or the player who brought the bots logs out while still leading.
+// Bots count as offline here: a session without a game client is headless.
+constexpr uint32 LEAD_BOT_WAIT_MS = 30 * IN_MILLISECONDS;  // a bot gets this long to have a master and share his group
+
+struct PendingLeadBot
+{
+    ObjectGuid bot;
+    uint32 queuedAt = 0;
+};
+
+std::mutex g_LeadMutex;  // the group hooks can run on map threads
+std::vector<PendingLeadBot> g_PendingLeadBots;
+std::unordered_map<ObjectGuid, ObjectGuid> g_BotBringers;  // group -> the player who first brought altbots into it
+
+bool TakeLeadEnabled()
+{
+    return g_Config.multiboxEnable && g_Config.multiboxTakeLead;
+}
+
+bool HasGameClient(Player* player)
+{
+    return player && player->GetSession() && !player->GetSession()->IsHeadless();
+}
+
+bool IsLeadGroup(Group* group)
+{
+    return group && !group->isBGGroup() && !group->isBFGroup() && !group->isLFGGroup();
+}
+
+void QueueLeadBot(ObjectGuid bot)
+{
+    std::lock_guard lock(g_LeadMutex);
+    g_PendingLeadBots.push_back({ bot, getMSTime() });
+}
+
+void ForgetBotBringer(ObjectGuid group)
+{
+    std::lock_guard lock(g_LeadMutex);
+    g_BotBringers.erase(group);
+}
+
+void GiveLead(Group* group, Player* player, char const* why)
+{
+    if (group->IsLeader(player->GetGUID()))
+        return;
+
+    std::string const oldLeader = group->GetLeaderName();
+    group->ChangeLeader(player->GetGUID());
+    group->SendUpdate();
+    LOG_INFO("module", "mod-autonomous-altbots: {} leads the group now, was {} ({})", player->GetName(), oldLeader, why);
+}
+
+// World thread, at a game client's login.
+void LeadEmptyGroup(Player* player)
+{
+    Group* group = player->GetGroup();
+    if (!TakeLeadEnabled() || !IsLeadGroup(group))
+        return;
+
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        if (slot.guid != player->GetGUID() && HasGameClient(ObjectAccessor::FindConnectedPlayer(slot.guid)))
+            return;
+
+    ForgetBotBringer(group->GetGUID());
+    GiveLead(group, player, "first player online");
+}
+
+// Whether the group's one lead for bringing altbots is still to be had; if so, it is this player's now.
+bool ClaimBotBringer(Group* group, Player* player)
+{
+    std::lock_guard lock(g_LeadMutex);
+    ObjectGuid& bringer = g_BotBringers[group->GetGUID()];
+    if (bringer && (!group->IsLeader(bringer) || HasGameClient(ObjectAccessor::FindConnectedPlayer(bringer))))
+        return false;
+
+    bringer = player->GetGUID();
+    return true;
+}
+
+// World thread. A bot gets its master, and often its group, a few updates after its login.
+void ProcessLeadBots()
+{
+    std::vector<PendingLeadBot> pending;
+    {
+        std::lock_guard lock(g_LeadMutex);
+        pending.swap(g_PendingLeadBots);
+    }
+    if (!TakeLeadEnabled())
+        return;
+
+    std::vector<PendingLeadBot> waiting;
+    for (PendingLeadBot const& entry : pending)
+    {
+        Player* bot = ObjectAccessor::FindPlayer(entry.bot);
+        if (bot && sRandomPlayerbotMgr.IsRandomBot(bot))
+            continue;
+
+        if (!TofuAutonomousAlt::IsAltWithRealPlayer(bot))
+        {
+            if (getMSTimeDiff(entry.queuedAt, getMSTime()) < LEAD_BOT_WAIT_MS)
+                waiting.push_back(entry);
+            continue;
+        }
+
+        Player* master = GET_PLAYERBOT_AI(bot)->GetMaster();
+        Group* group = bot->GetGroup();
+        if (IsLeadGroup(group) && ClaimBotBringer(group, master))
+            GiveLead(group, master, "first to bring altbots");
+    }
+
+    std::lock_guard lock(g_LeadMutex);
+    g_PendingLeadBots.insert(g_PendingLeadBots.begin(), waiting.begin(), waiting.end());
+}
+
 void ProcessMultibox()
 {
+    ProcessLeadBots();
+
     std::vector<MultiboxEvent> events;
     {
         std::lock_guard lock(g_MultiboxMutex);
@@ -4833,9 +4951,15 @@ public:
             return;
 
         if (player->GetSession()->IsHeadless())
+        {
             SaveActionBarsForBot(player);
+            QueueLeadBot(player->GetGUID());
+        }
         else
+        {
             RestoreActionBarsForPlayer(player);
+            LeadEmptyGroup(player);
+        }
     }
 
     void OnPlayerSave(Player* player) override
@@ -4976,6 +5100,29 @@ public:
 
         std::lock_guard lock(g_PendingDeathsMutex);
         g_PendingHardcoreDeaths.insert(player->GetGUID().GetCounter());
+    }
+};
+
+class AutonomousAltBotsGroupScript : public GroupScript
+{
+public:
+    AutonomousAltBotsGroupScript()
+        : GroupScript("AutonomousAltBotsGroupScript", { GROUPHOOK_ON_ADD_MEMBER, GROUPHOOK_ON_DISBAND })
+    {
+    }
+
+    // A bot that was already online (an autonomous alt) and joins a player's group counts as brought by him.
+    void OnAddMember(Group* /*group*/, ObjectGuid guid) override
+    {
+        Player* member = ObjectAccessor::FindConnectedPlayer(guid);
+        if (member && !HasGameClient(member))
+            QueueLeadBot(guid);
+    }
+
+    // Group GUIDs are reused.
+    void OnDisband(Group* group) override
+    {
+        ForgetBotBringer(group->GetGUID());
     }
 };
 
@@ -5633,5 +5780,6 @@ void Addmod_autonomous_altbotsScripts()
     new AutonomousAltBotsWorldScript();
     new AutonomousAltBotsServerScript();
     new AutonomousAltBotsPlayerScript();
+    new AutonomousAltBotsGroupScript();
     new AutonomousAltBotsCommandScript();
 }
