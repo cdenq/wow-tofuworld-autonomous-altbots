@@ -217,8 +217,9 @@ AutonomousAltBots.Hearth.MaxInnDistance = 1500
 #                   Default: Once More Unto The Breach, Hero (Argent Vanguard: 13104 the rest, 13105 death knights) and
 #                   the Argent Tournament champion dailies Among the Champions, Threat From Above, Taking Battle To The
 #                   Enemy, and Battle Before The Citadel (Alliance and Horde, each for death knights and the rest)
-#   Training      - class spells at level-up and at a class trainer he opens; profession ranks at a profession trainer
-#                   he opens, only for professions the bot already has (Self Crafted bots learn their class list)
+#   Training      - class spells at level-up and at a class trainer he opens. At any other trainer (professions, riding)
+#                   the bots do nothing: they train those on command (mod-tofubots-adjustments: train <profession>,
+#                   train riding)
 #   Vendor        - at a vendor he opens: sell grays, and weapons and armor that are soulbound or white quality and
 #                   that the bot cannot use or that are no upgrade over what it wears; repair; buy ammo and class
 #                   reagents

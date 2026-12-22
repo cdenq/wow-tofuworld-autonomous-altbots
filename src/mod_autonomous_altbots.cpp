@@ -1154,7 +1154,8 @@ void ApplySelfCrafted(Player* bot, PlayerbotAI* botAI, bool selfCrafted)
             skills.push_back(SKILL_MINING);  // an empty list would read as "off"
         bool const first = !TofuAutonomousAlt::IsSelfCrafted(bot);
         TofuAutonomousAlt::SetSelfCrafted(guid, skills);
-        if (first)
+        // Not while grouped with its player: he trains his bots' professions by command.
+        if (first && !TofuAutonomousAlt::IsMultiboxAlt(bot))
             TofuAutonomousAlt::LearnProfessions(bot);
     }
     else
@@ -4138,28 +4139,17 @@ void MultiboxAbandonQuest(Player* main, uint32 questId)
 
 void MultiboxTrainer(Player* main, Creature* npc)
 {
+    // Class trainers only: professions and riding are trained on command (mod-tofubots-adjustments "train ...").
     Trainer::Trainer const* trainer = sObjectMgr->GetTrainer(npc->GetEntry());
-    if (!trainer)
-        return;
-
-    bool const classTrainer = trainer->GetTrainerType() == Trainer::Type::Class;
-    uint32 const skill = classTrainer ? 0 : TofuAutonomousAlt::TrainerProfessionSkill(npc);
-    if (!classTrainer && !skill)
+    if (!trainer || trainer->GetTrainerType() != Trainer::Type::Class)
         return;
 
     for (Player* alt : MultiboxAltsOf(main))
     {
         uint32 shortfall = 0;
-        if (classTrainer)
-            TofuAutonomousAlt::LearnClassTrainerSpells(alt, &shortfall);
-        else if (alt->HasSkill(skill) || TofuAutonomousAlt::IsSelfCrafted(alt))
-            TofuAutonomousAlt::LearnProfessions(alt, npc, &shortfall);  // never starts a new profession
-        else
-            continue;
-
+        TofuAutonomousAlt::LearnClassTrainerSpells(alt, &shortfall);
         if (shortfall)
-            TofuBotReport::Say(alt, classTrainer ? "Need more gold to train spells" : "Need more gold to train professions",
-                               ChatHelper::formatMoney(shortfall));
+            TofuBotReport::Say(alt, "Need more gold to train spells", ChatHelper::formatMoney(shortfall));
     }
 }
 
