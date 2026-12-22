@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.42] - 2026-12-21 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- A multibox turn-in also takes a copy on the alt's quest shelf (mod-tofu-quest-shelf keeps a shelved quest's status and clears only its log slot), and the items cleared after a turn-in stay when a shelved quest uses them.
+
 ## [1.0.1-tofu.41] - 2026-12-21 (Tofu Worldview fork, branch tofu)
 
 ### Changed

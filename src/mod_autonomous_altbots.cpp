@@ -112,7 +112,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.41";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.42";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -3658,13 +3658,19 @@ std::string GiveRequiredQuestItems(Player* alt, Quest const* quest)
     return {};
 }
 
-// True when another quest in the alt's log (not excludeQuestId) gives, asks for, or drops the item.
+// The alt holds the quest: in its log, or on its quest shelf (mod-tofu-quest-shelf: status kept, no log slot).
+bool HoldsQuest(Player* alt, uint32 questId)
+{
+    QuestStatus const status = alt->GetQuestStatus(questId);
+    return status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE || status == QUEST_STATUS_FAILED;
+}
+
+// True when another quest the alt holds (not excludeQuestId) gives, asks for, or drops the item.
 bool OtherQuestUsesItem(Player* alt, uint32 itemId, uint32 excludeQuestId)
 {
-    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    for (auto const& [questId, data] : alt->getQuestStatusMap())
     {
-        uint32 const questId = alt->GetQuestSlotQuestId(slot);
-        if (!questId || questId == excludeQuestId)
+        if (questId == excludeQuestId || !HoldsQuest(alt, questId))
             continue;
         Quest const* other = sObjectMgr->GetQuestTemplate(questId);
         if (!other)
@@ -3938,8 +3944,8 @@ void MultiboxRewardQuest(Player* main, Quest const* quest, ObjectGuid giverGuid)
     uint32 const questId = quest->GetQuestId();
     for (Player* alt : MultiboxAltsOf(main))
     {
-        // Only a quest the alt has in its log (accepted normally, so prerequisites and level were met).
-        if (alt->FindQuestSlot(questId) < MAX_QUEST_LOG_SIZE)
+        // Only a quest the alt holds, in its log or on its quest shelf (accepted normally, so prerequisites and level were met).
+        if (HoldsQuest(alt, questId))
         {
             RewardAltQuest(main, alt, quest, AltQuestGiver(alt, giverGuid, questId, true), nullptr);
             continue;
