@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.41] - 2026-12-21 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- Multibox training is for class trainers only: when the main opens a profession trainer, his bots learn nothing and ask for no gold, Self Crafted ones included. Professions and riding are trained on command (mod-tofubots-adjustments `train <profession>` and `train riding`).
+- A Self Crafted alt that logs in grouped with its player does not learn professions on its own; the playerbots fork applies the same rule at level-up and while it crafts, and keeps his bots from training or listing prices when he only talks to a trainer.
+
 ## [1.0.1-tofu.40] - 2026-12-21 (Tofu Worldview fork, branch tofu)
 
 ### Changed
