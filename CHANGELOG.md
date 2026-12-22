@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.43] - 2026-12-22 (Tofu Worldview fork, branch tofu)
+
+### Fixed
+
+- An alt that takes an escort or another group event quest a few seconds after the main (the multibox accept fallback) no longer runs the quest giver's accept script, which could start the event over. It gets the quest as a share would give it.
+
 ## [1.0.1-tofu.42] - 2026-12-21 (Tofu Worldview fork, branch tofu)
 
 ### Changed

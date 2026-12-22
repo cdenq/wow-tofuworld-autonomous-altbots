@@ -112,7 +112,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.42";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.43";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -3989,8 +3989,9 @@ void GiveQuestStarterItem(Player* alt, Quest const* quest)
 
 // One alt's multibox accept, as WorldSession::HandleQuestgiverAcceptQuestOpcode would accept it at the giver (no walk, no
 // range check): AddQuestAndCheckCompletion with that giver, so the giver's accept scripts run, then the starter item and
-// the quest's source spell. With no giver the quest is added as a share would add it. mainQuest is set when the quest
-// is the alt's own class or faction copy of the main's quest.
+// the quest's source spell. With no giver the quest is added as a share would add it, and so is a group event
+// (QUEST_FLAGS_PARTY_ACCEPT: escorts and the like), because the main's accept already started it and the giver's script
+// would start it over. mainQuest is set when the quest is the alt's own class or faction copy of the main's quest.
 void AcceptAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver, Quest const* mainQuest)
 {
     uint32 const questId = quest->GetQuestId();
@@ -4003,7 +4004,9 @@ void AcceptAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver
         ownStarterId = ownStarter->GetEntry();
     }
     uint32 const starterHeld = ownStarterId ? alt->GetItemCount(ownStarterId, false) : 0;
-    alt->AddQuestAndCheckCompletion(quest, giver);
+    // As the core's own group accept (WorldSession::HandleQuestConfirmAccept) does it: no giver, so no second start.
+    bool const alreadyStarted = !ownStarterId && quest->HasFlag(QUEST_FLAGS_PARTY_ACCEPT);
+    alt->AddQuestAndCheckCompletion(quest, alreadyStarted ? nullptr : giver);
     if (alt->GetQuestStatus(questId) == QUEST_STATUS_NONE)
         return;
     if (ownStarterId)
