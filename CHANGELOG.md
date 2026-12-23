@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.44] - 2026-12-22 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- With the fork's fixed random-bot population on (`Playerbots.TofuPopulation.Enable = 1`), the ganker recruitment does not run: playerbots decides which bots are gankers and assassins and moves them into the two guilds. The module still creates a missing ganker guild. `Gank.RandomBotPct` and `Gank.AssassinPct` are then unused.
+
 ## [1.0.1-tofu.43] - 2026-12-22 (Tofu Worldview fork, branch tofu)
 
 ### Fixed

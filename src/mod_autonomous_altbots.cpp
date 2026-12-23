@@ -83,6 +83,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
 #include "TofuAutonomousAlt.h"
+#include "TofuPopulation.h"
 #include "TofuQuestReward.h"
 #include "TofuQuestVersions.h"
 #include "World.h"
@@ -112,7 +113,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.43";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.44";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -2684,6 +2685,40 @@ Guild* CreateGankGuild(std::string const& name, std::vector<GankCandidate>& onli
     return nullptr;
 }
 
+// Creates the guild with an online bot of the role as leader; false while none is online.
+bool CreatePopulationGankGuild(std::string const& name, TofuPopulation::Role role)
+{
+    std::vector<GankCandidate> online;
+    for (uint32 guid : sRandomPlayerbotMgr.TofuBotSet())
+    {
+        if (!TofuPopulation::HasRole(guid, role))
+            continue;
+
+        if (Player* bot = ObjectAccessor::FindPlayer(ObjectGuid::Create<HighGuid::Player>(guid)))
+        {
+            GankCandidate candidate;
+            candidate.guid = guid;
+            candidate.guildId = bot->GetGuildId();
+            online.push_back(candidate);
+        }
+    }
+    return !online.empty() && CreateGankGuild(name, online);
+}
+
+// The fixed random-bot population (playerbots, TofuPopulation) has its own ganker rosters and moves their members into
+// the guilds; the module only creates a missing guild. True once both exist.
+bool EnsurePopulationGankGuilds()
+{
+    FindGankGuilds();
+    bool done = true;
+    if (!g_MapGankerGuildId && !g_Config.gankMapGuild.empty())
+        done &= CreatePopulationGankGuild(g_Config.gankMapGuild, TofuPopulation::Role::GANKER);
+    if (!g_AssassinGuildId && !g_Config.gankAssassinGuild.empty())
+        done &= CreatePopulationGankGuild(g_Config.gankAssassinGuild, TofuPopulation::Role::ASSASSIN);
+    FindGankGuilds();
+    return done;
+}
+
 // Once per start, after the random-bot set is loaded: keeps RandomBotPct of the random-bot count (per faction, by the
 // playerbots faction ratio) in the two ganker guilds, AssassinPct of them assassins. New gankers are taken from
 // random-bot characters that were never played (level 1, no played time) first, swapped into the logged-in set for
@@ -2882,7 +2917,8 @@ void RecruitGankers()
 // Waits for the random-bot set to fill (or 5 minutes), then recruits once.
 void ProcessGankRecruitment(uint32 diff)
 {
-    if (g_GankRecruitDone || !g_Config.gankEnable || !g_Config.gankRandomBotPct)
+    bool const population = TofuPopulation::Enabled();
+    if (g_GankRecruitDone || !g_Config.gankEnable || (!population && !g_Config.gankRandomBotPct))
         return;
 
     static uint32 sinceCheck = 0;
@@ -2891,6 +2927,15 @@ void ProcessGankRecruitment(uint32 diff)
     if (sinceCheck < 10 * IN_MILLISECONDS)
         return;
     sinceCheck = 0;
+
+    if (population)
+    {
+        g_GankRecruitDone = EnsurePopulationGankGuilds();
+        if (g_GankRecruitDone)
+            LOG_INFO("module", "mod-autonomous-altbots: no ganker recruitment: the fixed random-bot population sets "
+                     "the ganker guild members");
+        return;
+    }
 
     std::size_t const setSize = sRandomPlayerbotMgr.TofuBotSet().size();
     uint32 const botCount = sRandomPlayerbotMgr.GetMaxAllowedBotCount();

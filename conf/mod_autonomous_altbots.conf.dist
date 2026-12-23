@@ -282,6 +282,7 @@ AutonomousAltBots.Multibox.TakeLead = 0
 #   Enable                  - 1 = gankers hunt and random bots are recruited; 0 = roles and guilds are kept, nobody hunts
 #   RandomBotPct            - share of the random-bot count kept as gankers (0 = no random-bot gankers)
 #   AssassinPct             - share of those gankers that are assassins
+#                             (both shares are unused while Playerbots.TofuPopulation.Enable = 1: playerbots then sets the members of both guilds)
 #   MapGankerGuild          - guild name of the map gankers ("" = none)
 #   AssassinGuild           - guild name of the assassins ("" = none)
 #   MapHuntRange            - yards around a map ganker in which it looks for a victim, on its own map
