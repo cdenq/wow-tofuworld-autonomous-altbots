@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.46] - 2026-12-23 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- The multibox vendor step, guild bank deposit, class trainer step, and gear on receipt (quest rewards included) skip a bot whose player turned that automatic behavior off for it (`TofuAutonomousAlt::IsAutoBehaviorOn`, set by mod-tofubots-adjustments).
+- A repair and restock service for one bot at a vendor (`TofuAutonomousAlt::SetRestockService`), with the rules of the multibox vendor step.
+
 ## [1.0.1-tofu.45] - 2026-12-23 (Tofu Worldview fork, branch tofu)
 
 ### Changed

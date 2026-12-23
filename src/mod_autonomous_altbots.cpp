@@ -113,7 +113,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.45";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.46";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -3541,7 +3541,7 @@ void MultiboxItemReceived(Player* main, ObjectGuid altGuid, ObjectGuid itemGuid)
         return;
 
     PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
-    if (!altAI)
+    if (!altAI || !TofuAutonomousAlt::IsAutoBehaviorOn(alt, TofuAutonomousAlt::AutoBehavior::Equip))
         return;
     StatsWeightCalculator calculator(alt);
     if (RewardUpgradeGain(alt, altAI, calculator, proto, item->GetItemRandomPropertyId()) <= 0.0f)
@@ -3950,7 +3950,8 @@ void RewardAltQuest(Player* main, Player* alt, Quest const* quest, Object* giver
     if (chosenWorn)
         equipped.push_back(ChatHelper::FormatItem(chosenProto));
     StatsWeightCalculator calculator(alt);
-    for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
+    bool const autoEquip = TofuAutonomousAlt::IsAutoBehaviorOn(alt, TofuAutonomousAlt::AutoBehavior::Equip);
+    for (uint32 i = 0; autoEquip && i < QUEST_REWARDS_COUNT; ++i)
     {
         ItemTemplate const* fixed =
             quest->RewardItemId[i] ? sObjectMgr->GetItemTemplate(quest->RewardItemId[i]) : nullptr;
@@ -4210,6 +4211,8 @@ void MultiboxTrainer(Player* main, Creature* npc)
 
     for (Player* alt : MultiboxAltsOf(main))
     {
+        if (!TofuAutonomousAlt::IsAutoBehaviorOn(alt, TofuAutonomousAlt::AutoBehavior::Spells))
+            continue;
         uint32 shortfall = 0;
         TofuAutonomousAlt::LearnClassTrainerSpells(alt, &shortfall);
         if (shortfall)
@@ -4219,7 +4222,8 @@ void MultiboxTrainer(Player* main, Creature* npc)
 
 // Buys `units` purchases of a vendor item without walking there (the alt pays the list price).
 // Each restock line also goes to Playerbots.log; a stop for full bags is told to the master per item.
-uint32 MultiboxBuy(Player* alt, VendorItem const* vendorItem, ItemTemplate const* proto, uint32 units, bool& broke)
+uint32 MultiboxBuy(Player* alt, VendorItem const* vendorItem, ItemTemplate const* proto, uint32 units,
+                   TofuAutonomousAlt::RestockResult& result)
 {
     uint32 bought = 0;
     bool bagsFull = false;
@@ -4229,7 +4233,7 @@ uint32 MultiboxBuy(Player* alt, VendorItem const* vendorItem, ItemTemplate const
     {
         if (proto->BuyPrice && !alt->HasEnoughMoney(proto->BuyPrice))
         {
-            broke = true;
+            result.shortOfGold = true;
             poor = true;
             break;
         }
@@ -4240,8 +4244,11 @@ uint32 MultiboxBuy(Player* alt, VendorItem const* vendorItem, ItemTemplate const
             break;
         }
         alt->ModifyMoney(-static_cast<int32>(proto->BuyPrice));
+        result.restockCost += proto->BuyPrice;
         ++bought;
     }
+    if (bought)
+        result.bought.push_back(proto->ItemId);
 
     uint32 const wanted = units * perBuy;
     if (bought)
@@ -4318,6 +4325,121 @@ void SellJunkFor(Player* alt, uint32& sold, uint32& money)
     }
 }
 
+// Repairs everything the bot wears and carries, for its own gold.
+void RepairFor(Player* alt, TofuAutonomousAlt::RestockResult& result)
+{
+    uint32 const before = alt->GetMoney();
+    alt->DurabilityRepairAll(true, 1.0f, false);
+    result.repairCost = before - std::min(before, alt->GetMoney());
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item* item = alt->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (item && item->GetUInt32Value(ITEM_FIELD_DURABILITY) < item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY))
+            result.stillBroken = true;
+    }
+}
+
+uint32 ReagentTargetFor(ItemTemplate const* proto)
+{
+    return std::min<uint32>(g_Config.multiboxReagentTarget, proto->GetMaxStackSize());
+}
+
+struct RestockWant
+{
+    VendorItem const* vendorItem = nullptr;
+    ItemTemplate const* proto = nullptr;
+    uint32 units = 0;  // purchases, each of proto->BuyCount items
+    bool ammo = false;
+};
+
+// What the bot would buy from this vendor list: the reagents its class spells use, and the best usable ammo for its
+// ranged weapon, each up to its target.
+std::vector<RestockWant> RestockWants(Player* alt, VendorItemData const* items)
+{
+    std::vector<RestockWant> wants;
+    if (!items)
+        return wants;
+    uint32 const ammoSubClass = TofuAutonomousAlt::AmmoSubClassFor(alt);
+    std::unordered_set<uint32> const reagents = ClassReagents(alt);
+
+    RestockWant ammo;
+    ammo.ammo = true;
+    auto add = [&](RestockWant want, uint32 target)
+    {
+        uint32 const have = alt->GetItemCount(want.proto->ItemId, false);
+        if (have >= target)
+            return;
+        uint32 const perBuy = std::max<uint32>(want.proto->BuyCount, 1);
+        want.units = (target - have + perBuy - 1) / perBuy;
+        wants.push_back(want);
+    };
+    for (VendorItem const* vendorItem : items->m_items)
+    {
+        if (!vendorItem || vendorItem->ExtendedCost || vendorItem->maxcount)
+            continue;
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(vendorItem->item);
+        if (!proto || alt->CanUseItem(proto) != EQUIP_ERR_OK)
+            continue;
+
+        bool const betterAmmo = !ammo.proto || proto->ItemLevel > ammo.proto->ItemLevel;
+        if (ammoSubClass && proto->Class == ITEM_CLASS_PROJECTILE && proto->SubClass == ammoSubClass &&
+            proto->RequiredLevel <= alt->GetLevel() && betterAmmo)
+        {
+            ammo.vendorItem = vendorItem;
+            ammo.proto = proto;
+        }
+        if (reagents.contains(proto->ItemId))
+            add({vendorItem, proto}, ReagentTargetFor(proto));
+    }
+    if (ammo.proto)
+        add(ammo, g_Config.multiboxAmmoTarget);
+    return wants;
+}
+
+void RestockFor(Player* alt, VendorItemData const* items, TofuAutonomousAlt::RestockResult& result)
+{
+    for (RestockWant const& want : RestockWants(alt, items))
+        if (MultiboxBuy(alt, want.vendorItem, want.proto, want.units, result) && want.ammo)
+            alt->SetAmmo(want.proto->ItemId);
+}
+
+// The ammo it carries for its ranged weapon, of any kind it can use.
+uint32 AmmoCount(Player* alt, uint32 ammoSubClass)
+{
+    uint32 count = 0;
+    for (Item* item : BagItems(alt))
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        if (proto->Class == ITEM_CLASS_PROJECTILE && proto->SubClass == ammoSubClass &&
+            alt->CanUseItem(proto) == EQUIP_ERR_OK)
+            count += item->GetCount();
+    }
+    return count;
+}
+
+// TofuAutonomousAlt::NeedsRestock. A bot with enough ammo of any kind is not sent out for more of a better one.
+bool NeedsRestockFrom(Player* alt, VendorItemData const* items)
+{
+    uint32 const ammoSubClass = TofuAutonomousAlt::AmmoSubClassFor(alt);
+    bool const shortOfAmmo = ammoSubClass && AmmoCount(alt, ammoSubClass) < g_Config.multiboxAmmoTarget;
+    if (items)
+    {
+        for (RestockWant const& want : RestockWants(alt, items))
+            if (!want.ammo || shortOfAmmo)
+                return true;
+        return false;
+    }
+    if (shortOfAmmo)
+        return true;
+    for (uint32 reagent : ClassReagents(alt))
+        // A reagent without a price is not sold (Soul Shards).
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(reagent);
+            proto && proto->BuyPrice > 0 && alt->CanUseItem(proto) == EQUIP_ERR_OK &&
+            alt->GetItemCount(reagent, false) < ReagentTargetFor(proto))
+            return true;
+    return false;
+}
+
 void MultiboxVendor(Player* main, Creature* npc)
 {
     uint32 const currentList = main->GetSession()->GetCurrentVendor();
@@ -4326,75 +4448,19 @@ void MultiboxVendor(Player* main, Creature* npc)
 
     for (Player* alt : MultiboxAltsOf(main))
     {
+        if (!TofuAutonomousAlt::IsAutoBehaviorOn(alt, TofuAutonomousAlt::AutoBehavior::Vendor))
+            continue;
         PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
-        bool broke = false;
-
         uint32 sold = 0;
         uint32 money = 0;
         SellJunkFor(alt, sold, money);
 
-        // Repair.
-        alt->DurabilityRepairAll(true, 1.0f, false);
-        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-        {
-            Item* item = alt->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-            if (item && item->GetUInt32Value(ITEM_FIELD_DURABILITY) < item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY))
-            {
-                altAI->TellMaster("I do not have enough gold to repair all my gear.");
-                break;
-            }
-        }
-
-        if (!items)
-            continue;
-
-        // Restock: the best usable ammo for its ranged weapon, and the reagents its class spells use.
-        uint32 const ammoSubClass = TofuAutonomousAlt::AmmoSubClassFor(alt);
-        std::unordered_set<uint32> const reagents = ClassReagents(alt);
-
-        VendorItem const* bestAmmo = nullptr;
-        ItemTemplate const* bestAmmoProto = nullptr;
-        for (VendorItem const* vendorItem : items->m_items)
-        {
-            if (!vendorItem || vendorItem->ExtendedCost || vendorItem->maxcount)
-                continue;
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(vendorItem->item);
-            if (!proto || alt->CanUseItem(proto) != EQUIP_ERR_OK)
-                continue;
-
-            bool const betterAmmo = !bestAmmoProto || proto->ItemLevel > bestAmmoProto->ItemLevel;
-            if (ammoSubClass && proto->Class == ITEM_CLASS_PROJECTILE && proto->SubClass == ammoSubClass &&
-                proto->RequiredLevel <= alt->GetLevel() && betterAmmo)
-            {
-                bestAmmo = vendorItem;
-                bestAmmoProto = proto;
-            }
-
-            if (reagents.contains(proto->ItemId))
-            {
-                uint32 const have = alt->GetItemCount(proto->ItemId, false);
-                uint32 const target = std::min<uint32>(g_Config.multiboxReagentTarget, proto->GetMaxStackSize());
-                if (have < target)
-                {
-                    uint32 const perBuy = std::max<uint32>(proto->BuyCount, 1);
-                    MultiboxBuy(alt, vendorItem, proto, (target - have + perBuy - 1) / perBuy, broke);
-                }
-            }
-        }
-
-        if (bestAmmo)
-        {
-            uint32 const have = alt->GetItemCount(bestAmmoProto->ItemId, false);
-            if (have < g_Config.multiboxAmmoTarget)
-            {
-                uint32 const perBuy = std::max<uint32>(bestAmmoProto->BuyCount, 1);
-                if (MultiboxBuy(alt, bestAmmo, bestAmmoProto,
-                                (g_Config.multiboxAmmoTarget - have + perBuy - 1) / perBuy, broke))
-                    alt->SetAmmo(bestAmmoProto->ItemId);
-            }
-        }
-
-        if (broke)
+        TofuAutonomousAlt::RestockResult result;
+        RepairFor(alt, result);
+        if (result.stillBroken)
+            altAI->TellMaster("I do not have enough gold to repair all my gear.");
+        RestockFor(alt, items, result);
+        if (result.shortOfGold)
             altAI->TellMaster("I do not have enough gold to restock.");
     }
 }
@@ -4530,6 +4596,8 @@ void MultiboxGuildBank(Player* main)
 
     for (Player* alt : MultiboxAltsOf(main))
     {
+        if (!TofuAutonomousAlt::IsAutoBehaviorOn(alt, TofuAutonomousAlt::AutoBehavior::GuildBank))
+            continue;
         PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
         if (alt->GetGuildId() != main->GetGuildId())
         {
@@ -4570,6 +4638,18 @@ void RegisterBotServices()
             GuildBankDepositFor(guild, bot, deposited, failed);
             return true;
         });
+    TofuAutonomousAlt::SetRestockService(
+        [](Player* bot, Creature* vendor, TofuAutonomousAlt::RestockResult& result) -> bool
+        {
+            bool const sells = bot->GetNPCIfCanInteractWith(vendor->GetGUID(), UNIT_NPC_FLAG_VENDOR);
+            bool const repairs = bot->GetNPCIfCanInteractWith(vendor->GetGUID(), UNIT_NPC_FLAG_REPAIR);
+            if (repairs)
+                RepairFor(bot, result);
+            if (sells)
+                RestockFor(bot, vendor->GetVendorItems(), result);
+            return sells || repairs;
+        },
+        NeedsRestockFrom);
 }
 
 // Group lead (Multibox.TakeLead). The player who logs in while no other member's game client is online leads the group; the first player whose altbots come online in it, or join it, leads it too, once. After that lead only moves by hand, until the group empties or disbands, or the player who brought the bots logs out while still leading.
