@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.45] - 2026-12-23 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- The multibox guild bank deposit takes every unbound food, drink, elixir, flask, scroll, and other consumable. Bots keep `Multibox.ConsumableKeep` of each healing potion, mana potion (classes with mana), and bandage they can use.
+- The multibox vendor sale no longer sells unbound consumables; they wait for the guild bank. Bound ones beyond `Multibox.ConsumableKeep` per item are still sold.
+
 ## [1.0.1-tofu.44] - 2026-12-22 (Tofu Worldview fork, branch tofu)
 
 ### Changed

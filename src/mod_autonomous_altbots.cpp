@@ -113,7 +113,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.44";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.45";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -188,7 +188,7 @@ struct AutonomousAltConfig
     uint32 multiboxReagentTarget = 20;
     bool multiboxGuildBank = true;
     std::vector<uint8> multiboxGuildBankTabs = { 0, 1 };  // guild bank tabs (0 = first) tried in this order
-    uint32 multiboxConsumableKeep = 20;                   // usable consumables kept per item; 0 = no limit
+    uint32 multiboxConsumableKeep = 20;                   // healing and mana potions and bandages kept per item; 0 = no limit
     bool multiboxGear = false;  // equip upgrades from loot, rolls, and every quest reward at once; never unbound BoE
     bool multiboxGuildBankGold = false;  // at the guild bank, deposit or withdraw gold to each bot's keep amount
     bool multiboxTakeLead = false;  // the first player back online, and the first to bring altbots, get the group lead
@@ -3598,16 +3598,25 @@ std::unordered_set<uint32> ClassReagents(Player* alt)
     return reagents;
 }
 
-// A consumable the alt can use (potions, healthstones, food, drink, elixirs, flasks, scrolls), of which it keeps only
-// ConsumableKeep per item (conjured items are left alone: they cannot be sold or banked).
-bool IsKeptConsumable(Player* alt, Item* item)
+// A consumable the alt can use (potions, food, drink, elixirs, flasks, scrolls, bandages). Conjured items are left alone: they cannot be sold or banked.
+bool IsUsableConsumable(Player* alt, Item* item)
 {
     ItemTemplate const* proto = item->GetTemplate();
     return proto->Class == ITEM_CLASS_CONSUMABLE && !item->IsConjuredConsumable() &&
            alt->CanUseItem(proto) == EQUIP_ERR_OK;
 }
 
-// How many of each kept consumable the alt holds beyond ConsumableKeep.
+// A usable consumable the bots drink or apply by themselves, of which the guild bank deposit leaves ConsumableKeep per item: healing potions, mana potions (only for a class with mana), and bandages. Everything else (food, drink, elixirs, flasks, scrolls) is deposited.
+bool IsKeptConsumable(Player* alt, Item* item)
+{
+    ItemTemplate const* proto = item->GetTemplate();
+    if (!IsUsableConsumable(alt, item) || proto->SubClass == ITEM_SUBCLASS_FLASK)
+        return false;
+    std::string const type = ItemUsageValue::GetConsumableType(proto, alt->GetMaxPower(POWER_MANA) > 0);
+    return type == "healing potion" || type == "mana potion" || type == "bandage";
+}
+
+// How many of each bound usable consumable the alt holds beyond ConsumableKeep, for the vendor sale. Unbound ones are never sold: the guild bank takes them.
 std::unordered_map<uint32, uint32> ConsumableExcess(Player* alt)
 {
     std::unordered_map<uint32, uint32> excess;
@@ -3616,7 +3625,8 @@ std::unordered_map<uint32, uint32> ConsumableExcess(Player* alt)
 
     std::unordered_map<uint32, uint32> held;
     for (Item* item : BagItems(alt))
-        if (IsKeptConsumable(alt, item) && !TofuAutonomousAlt::IsKeptItem(item->GetEntry()))
+        if ((item->IsSoulBound() || item->IsBoundAccountWide()) && IsUsableConsumable(alt, item) &&
+            !TofuAutonomousAlt::IsKeptItem(item->GetEntry()))
             held[item->GetEntry()] += item->GetCount();
     for (auto const& [itemId, count] : held)
         if (count > g_Config.multiboxConsumableKeep)
@@ -4252,7 +4262,7 @@ uint32 MultiboxBuy(Player* alt, VendorItem const* vendorItem, ItemTemplate const
 }
 
 // The multibox sale for one bot: grays, and weapons and armor that are soulbound or white quality and that it cannot
-// use or that are no upgrade over what it wears, then usable consumables beyond ConsumableKeep of each. `sold` counts
+// use or that are no upgrade over what it wears, then bound usable consumables beyond ConsumableKeep of each. `sold` counts
 // the items and `money` the copper (both added to).
 void SellJunkFor(Player* alt, uint32& sold, uint32& money)
 {
@@ -4295,7 +4305,7 @@ void SellJunkFor(Player* alt, uint32& sold, uint32& money)
         alt->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
     }
 
-    // Sell usable consumables beyond ConsumableKeep of each (those with no sell price wait for the guild bank).
+    // Sell bound usable consumables beyond ConsumableKeep of each (unbound ones wait for the guild bank).
     for (auto const& [itemId, extra] : ConsumableExcess(alt))
     {
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
@@ -4431,7 +4441,7 @@ void MultiboxGuildBankGold(Guild* guild, Player* alt)
 }
 
 // Deposits one bot's unbound items of white quality or better into the configured guild bank tabs of `guild`, keeping
-// ammo, class reagents, profession tools, quest items, temporary items, consumables it can use, and gear it would
+// ammo, class reagents, profession tools, quest items, temporary items, some potions and bandages, and gear it would
 // equip; then, with Multibox.GuildBankGold, moves its gold to its keep amount. `deposited` and `failed` count items.
 // World thread.
 void GuildBankDepositFor(Guild* guild, Player* alt, uint32& deposited, uint32& failed)
@@ -4448,7 +4458,7 @@ void GuildBankDepositFor(Guild* guild, Player* alt, uint32& deposited, uint32& f
         if (TofuAutonomousAlt::IsHeldItem(alt, item))
             continue;
 
-        // Usable consumables: keep ConsumableKeep of each, deposit the rest.
+        // Healing and mana potions and bandages: keep ConsumableKeep of each, deposit the rest. Other consumables take the general rule below.
         if (IsKeptConsumable(alt, item) && !item->IsSoulBound() && !item->IsBoundAccountWide())
         {
             if (!g_Config.multiboxConsumableKeep)

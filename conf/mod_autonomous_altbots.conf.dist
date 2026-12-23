@@ -229,11 +229,12 @@ AutonomousAltBots.Hearth.MaxInnDistance = 1500
 #                   item of white quality or better (gear, cloth, ore, cooking ingredients, ...), keeping ammo,
 #                   class reagents, profession tools (also tools recipes name, such as Jeweler's Kit, and fishing
 #                   poles), trade goods any vendor sells (parchment, vials, thread, flux, spices),
-#                   quest items, consumables they can use (potions, food, drink, elixirs, flasks, scrolls), and gear
-#                   they would equip; gold only with GuildBankGold
+#                   quest items, up to ConsumableKeep of each healing potion, mana potion, and bandage they can use,
+#                   and gear they would equip; gold only with GuildBankGold
 #   GuildBankTabs - guild bank tabs to deposit into, tried in order (1 = first tab)
-#   ConsumableKeep - usable consumables (potions, food, drink, elixirs, flasks, scrolls) kept per item; the rest is
-#                   sold at a vendor he opens or deposited at the guild bank (0 = keep all)
+#   ConsumableKeep - healing potions, mana potions, and bandages a bot can use that it keeps per item at the guild bank
+#                   deposit (0 = keep all of them); food, drink, elixirs, flasks, scrolls, and other consumables are
+#                   deposited. At a vendor he opens only bound consumables beyond this many per item are sold (0 = none)
 #   Gear          - 1 = bots wear an item the moment it reaches their bags (loot, a roll they won, any quest reward,
 #                   also quests they turn in themselves) when it raises their stat score, by the same test as his
 #                   turn-ins (any armor type they can wear, no 10% margin); and they never wear bind on equip or bind
