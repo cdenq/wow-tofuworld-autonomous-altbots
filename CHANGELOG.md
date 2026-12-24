@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.49] - 2026-12-24 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- A challenge counts while its mod-challenge-modes setting is on, at any level, so an alt that keeps its challenges past level 80 keeps its Hardcore safety, Self Crafted behavior, and challenge parties.
+
+### Removed
+
+- `Challenge.DisableLevel`.
+
 ## [1.0.1-tofu.48] - 2026-12-24 (Tofu Worldview fork, branch tofu)
 
 ### Changed

@@ -29,7 +29,7 @@
  *   than five is filled by mod-dungeon-clear (Tofu fork, DungeonQueueFill.TofuParties); a challenge party goes only as
  *   a full five of its own members. mod-dungeon-clear runs the clear and reports the end; the party is teleported
  *   out, regroups, and goes back to questing. Members decline outside invites while queued or inside.
- * - Self Crafted (index SelfCraftedIndex below DisableLevel): the alt learns its class's professions
+ * - Self Crafted (index SelfCraftedIndex): the alt learns its class's professions
  *   (SelfCrafted.Professions.<Class>), crafts toward the best upgrade it can make, and steers toward the materials
  *   (mod-playerbots "tofu self crafted"). Gear it cannot wear is disenchanted or sold.
  * - Restock trips (Hub.Enable = 1): when bags fill up, gear wears out, ammo runs low, a tool is missing, a forge or
@@ -120,7 +120,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.48";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.49";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -143,7 +143,6 @@ struct AutonomousAltConfig
     int32 hardcoreIndex = 0;
     int32 hardcoreDeadIndex = 8;
     int32 questOnlyIndex = 6;
-    uint32 challengeDisableLevel = 80;  // challenges end at this level (ChallengeModes DisableLevel)
     bool allowHardcore = false;
     std::vector<int32> restrictingIndexes = { 0, 2, 3, 6, 9 };  // hard modes for the challenge grouping rule
 
@@ -368,7 +367,6 @@ void LoadConfig()
     g_Config.hardcoreIndex = sConfigMgr->GetOption<int32>("AutonomousAltBots.Challenge.HardcoreIndex", 0);
     g_Config.hardcoreDeadIndex = sConfigMgr->GetOption<int32>("AutonomousAltBots.Challenge.HardcoreDeadIndex", 8);
     g_Config.questOnlyIndex = sConfigMgr->GetOption<int32>("AutonomousAltBots.Challenge.QuestOnlyIndex", 6);
-    g_Config.challengeDisableLevel = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Challenge.DisableLevel", 80);
     g_Config.allowHardcore = sConfigMgr->GetOption<bool>("AutonomousAltBots.Challenge.AllowHardcore", false);
     g_Config.restrictingIndexes.clear();
     std::string const restricting =
@@ -1064,8 +1062,8 @@ void LogoutAutonomousBot(ObjectGuid guid)
         sRandomPlayerbotMgr.LogoutPlayerBot(guid);
 }
 
-// Challenge state of a character, from its mod-challenge-modes player settings. A challenge counts only below the
-// level where mod-challenge-modes turns it off; the dead flag counts at any level.
+// Challenge state of a character, from its mod-challenge-modes player settings. A challenge counts while its
+// setting is on: mod-challenge-modes clears it when the challenge ends (level 80, or the final raid on a full run).
 struct ChallengeState
 {
     bool hardcore = false;
@@ -1075,19 +1073,18 @@ struct ChallengeState
     bool selfCrafted = false;
 };
 
-ChallengeState MakeChallengeState(PlayerSettingVector const& settings, uint8 level)
+ChallengeState MakeChallengeState(PlayerSettingVector const& settings)
 {
     auto isOn = [&settings](int32 index)
     { return index >= 0 && static_cast<size_t>(index) < settings.size() && settings[index].value != 0; };
 
     ChallengeState state;
-    bool const active = level < g_Config.challengeDisableLevel;
-    state.hardcore = active && isOn(g_Config.hardcoreIndex);
+    state.hardcore = isOn(g_Config.hardcoreIndex);
     state.hardcoreDead = isOn(g_Config.hardcoreDeadIndex);
-    state.questOnly = active && isOn(g_Config.questOnlyIndex);
-    state.selfCrafted = active && isOn(g_Config.selfCraftedIndex);
+    state.questOnly = isOn(g_Config.questOnlyIndex);
+    state.selfCrafted = isOn(g_Config.selfCraftedIndex);
     for (int32 index : g_Config.restrictingIndexes)
-        state.restricting = state.restricting || (active && isOn(index));
+        state.restricting = state.restricting || isOn(index);
     return state;
 }
 
@@ -1104,7 +1101,7 @@ ChallengeState GetChallengeState(Player* player)
     for (int32 index = 0; index <= highest; ++index)
         settings.push_back(player->GetPlayerSetting(g_Config.challengeSource, index));
 
-    return MakeChallengeState(settings, player->GetLevel());
+    return MakeChallengeState(settings);
 }
 
 // For a character that is not online: its saved settings row.
@@ -1118,7 +1115,7 @@ ChallengeState GetOfflineChallengeState(ObjectGuid guid)
                                                      guid.GetCounter(), g_Config.challengeSource))
         settings = PlayerSettingsStore::ParseSettingsData(result->Fetch()[0].Get<std::string>());
 
-    return MakeChallengeState(settings, sCharacterCache->GetCharacterLevelByGuid(guid));
+    return MakeChallengeState(settings);
 }
 
 // Why this character may not play on its own, or nullptr when it may.
@@ -1133,7 +1130,7 @@ char const* ChallengeBlockReason(ChallengeState const& state)
 
 // Hardcore survival, applied whether or not a real player leads the alt: the playerbots-side flag (rest gate, level
 // cap, no teleport, no outdoor PvP) and the "tofu hardcore" strategy in both engines; no "pvp" (attacking enemy
-// players). When Hardcore ends (level 80), the strategy is removed again; "pvp" comes back with the next strategy reset.
+// players). When Hardcore ends, the strategy is removed again; "pvp" comes back with the next strategy reset.
 void ApplyHardcoreSurvival(Player* bot, PlayerbotAI* botAI, bool hardcore)
 {
     TofuAutonomousAlt::SetHardcore(bot->GetGUID().GetCounter(), hardcore);
