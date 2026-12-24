@@ -80,12 +80,15 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "Random.h"
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
 #include "TofuAutonomousAlt.h"
+#include "TofuModes.h"
 #include "TofuPopulation.h"
 #include "TofuQuestReward.h"
 #include "TofuQuestVersions.h"
+#include "TofuTemperament.h"
 #include "World.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
@@ -94,6 +97,7 @@
 #include "TofuBotReport.h"
 
 #include <algorithm>
+#include <cstring>
 #include <random>
 #include <shared_mutex>
 #include <cctype>
@@ -113,7 +117,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.46";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.47";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -537,6 +541,10 @@ void LoadConfig()
     gank.mapHuntRange = sConfigMgr->GetOption<float>("AutonomousAltBots.Gank.MapHuntRange", 1000.0f);
     gank.assassinHardcoreWindow =
         sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.Assassin.Hardcore.LevelWindow", 1);
+    gank.assassinTargetAltbots =
+        sConfigMgr->GetOption<bool>("AutonomousAltBots.Gank.Assassin.TargetAltbots", true);
+    gank.assassinTargetRandomBots =
+        sConfigMgr->GetOption<bool>("AutonomousAltBots.Gank.Assassin.TargetRandomBots", true);
     gank.assassinMaxPerVictim =
         std::max<uint32>(1, sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.Assassin.MaxPerVictim", 1));
     // The guild IDs are found by name once the guilds are loaded (FindGankGuilds); a reload keeps the ones found.
@@ -1232,10 +1240,12 @@ void ApplyFollowerStrategies(Player* bot, PlayerbotAI* botAI, ObjectGuid::LowTyp
 
 // A ganker on a hunt: no questing, grinding, wandering, following, or stock "pvp" (it attacks only the victims the
 // gank rule allows); "tofu gank" hunts out of combat and flees in combat.
-void ApplyHuntStrategies(PlayerbotAI* botAI)
+// `keepPvp`: a random bot with a temperament keeps the stock pvp strategy, so it also answers other attackers; whom it
+// starts a fight with is up to its disposition either way.
+void ApplyHuntStrategies(PlayerbotAI* botAI, bool keepPvp = false)
 {
     for (char const* strategy : { "quest", "grind", "new rpg", "pvp", "follow", "stay", "tofu party" })
-        if (botAI->HasStrategy(strategy, BOT_STATE_NON_COMBAT))
+        if (!(keepPvp && !std::strcmp(strategy, "pvp")) && botAI->HasStrategy(strategy, BOT_STATE_NON_COMBAT))
             botAI->ChangeStrategy(std::string("-") + strategy, BOT_STATE_NON_COMBAT);
 
     for (BotState state : { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT })
@@ -2588,6 +2598,65 @@ bool StartMapHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world
     return true;
 }
 
+// An assassin's hunt, and with modes on (TofuModes) also a map ganker's: a random victim, on any open-world map for an
+// assassin (players first), on its own map for a map ganker. An assassin claims its victim before it travels, so no
+// other assassin comes for the same one. The bot travels to the friendly or neutral graveyard nearest the victim, and
+// only when that is within MapHuntRange of the victim; it does not travel when it already is that close.
+bool StartRandomHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, uint32 now, bool assassin)
+{
+    std::vector<Player*> victims;
+    for (Player* candidate : world)
+        if ((assassin || candidate->GetMapId() == bot->GetMapId()) &&
+            TofuAutonomousAlt::IsGankVictim(bot, candidate, false) &&
+            !TofuAutonomousAlt::IsGankTargetTaken(bot, candidate))
+            victims.push_back(candidate);
+
+    std::shuffle(victims.begin(), victims.end(), RandomEngine::Instance());
+    if (assassin)
+        std::stable_partition(victims.begin(), victims.end(),
+                              [](Player* victim) { return IsRealPlayer(victim) || IsSelfBot(victim); });
+
+    ObjectGuid::LowType const guid = bot->GetGUID().GetCounter();
+    float const range = TofuAutonomousAlt::GetGankSettings().mapHuntRange;
+    for (Player* victim : victims)
+    {
+        uint32 const mapId = victim->GetMapId();
+        bool const alreadyThere = bot->GetMapId() == mapId && bot->IsWithinDist(victim, range);
+        GraveyardStruct const* grave = nullptr;
+        if (!alreadyThere)
+        {
+            grave = sGraveyard->GetClosestGraveyard(mapId, victim->GetPositionX(), victim->GetPositionY(),
+                                                    victim->GetPositionZ(), bot->GetTeamId(), victim->GetAreaId(),
+                                                    victim->GetZoneId(), bot->getClass() == CLASS_DEATH_KNIGHT);
+            if (!grave || grave->Map != mapId || !victim->IsWithinDist3d(grave->x, grave->y, grave->z, range))
+                continue;
+        }
+
+        if (!TofuAutonomousAlt::ClaimGankTarget(bot, victim))
+            continue;
+
+        if (grave && !bot->TeleportTo(grave->Map, grave->x, grave->y, grave->z, bot->GetOrientation()))
+        {
+            TofuAutonomousAlt::ReleaseGankTarget(guid);
+            return false;
+        }
+
+        hunt = GankHunt();
+        hunt.hunting = true;
+        hunt.since = now;
+        hunt.lastVictimAt = now;
+        hunt.mapId = mapId;
+        hunt.ground = ZoneName(victim->GetZoneId());
+        TofuAutonomousAlt::SetHunting(guid, true);
+        TofuModes::OnHuntStarted(guid);
+        LOG_INFO("module", "mod-autonomous-altbots: {} {} hunts {} in {} ({} possible target(s))",
+                 TierName(TofuAutonomousAlt::GetGankTier(bot)), bot->GetName(), victim->GetName(), hunt.ground,
+                 victims.size());
+        return true;
+    }
+    return false;
+}
+
 // The two ganker guilds by name; pushed to the playerbots fork (the guild IDs are the random-bot roster there).
 void FindGankGuilds()
 {
@@ -2967,7 +3036,7 @@ void ApplyRandomHunt(Player* bot)
     if (!botAI)
         return;
 
-    ApplyHuntStrategies(botAI);
+    ApplyHuntStrategies(botAI, TofuTemperament::Applies(bot));
     sRandomPlayerbotMgr.TofuPostponeRandomizeAndTeleport(
         bot->GetGUID().GetCounter(), (g_Config.checkIntervalMs * 3) / IN_MILLISECONDS + 60);
 }
@@ -3060,12 +3129,23 @@ void ProcessGankers(bool active)
         if (auto itr = kills.find(guid); itr != kills.end() && hunt.hunting)
             hunt.kills += itr->second;
 
+        // With modes on, playerbots says when a random ganker hunts; the hunt's end ends its Hunting mode.
+        bool const modes = TofuModes::Enabled();
+        if (modes && !TofuModes::MayHunt(guid))
+        {
+            if (hunt.hunting)
+                EndHunt(bot, hunt, "its hunting time is over");
+            hunt.waiting = false;
+            continue;
+        }
+
         // Grouped (with a real player, a Dungeon Finder group, or a battleground) the bot plays as playerbots says.
         if (tier == TofuAutonomousAlt::GankTier::NONE || bot->GetGroup() || bot->InBattleground() ||
             bot->InBattlegroundQueue())
         {
             if (hunt.hunting)
                 EndHunt(bot, hunt, "busy");
+            TofuModes::OnHuntEnded(guid);
             continue;
         }
 
@@ -3081,15 +3161,21 @@ void ProcessGankers(bool active)
 
             if (bot->GetMapId() != hunt.mapId && !bot->IsBeingTeleported())
                 EndHunt(bot, hunt, "left the map");
-            else if (hunt.deaths >= g_Config.gankMaxDeaths)
+            else if (!TofuTemperament::Applies(bot) && hunt.deaths >= g_Config.gankMaxDeaths)
                 EndHunt(bot, hunt, "died too often");
-            else if (assassin && getMSTimeDiff(hunt.since, now) >= g_Config.gankZoneMs)
+            else if (assassin && !modes && getMSTimeDiff(hunt.since, now) >= g_Config.gankZoneMs)
                 EndHunt(bot, hunt, "time to move on");
             else if (getMSTimeDiff(hunt.lastVictimAt, now) >= g_Config.gankIdleMs)
                 EndHunt(bot, hunt, "no targets left");
             else
             {
                 ApplyRandomHunt(bot);
+                continue;
+            }
+
+            if (modes)
+            {
+                TofuModes::OnHuntEnded(guid);
                 continue;
             }
         }
@@ -3100,9 +3186,12 @@ void ProcessGankers(bool active)
         if (!ReadyToTravel(bot))
             continue;
 
-        bool const started = assassin ? StartHunt(bot, hunt, world, now) : StartMapHunt(bot, hunt, world, now);
+        bool const started = assassin || modes ? StartRandomHunt(bot, hunt, world, now, assassin)
+                                               : StartMapHunt(bot, hunt, world, now);
         if (started)
             ApplyRandomHunt(bot);
+        else if (modes)
+            TofuModes::OnHuntEnded(guid);
         else if (assassin)
         {
             hunt.waiting = true;
@@ -5366,6 +5455,7 @@ public:
             { "goldkeep", HandleGoldKeep, SEC_PLAYER, Console::Yes },
             { "role", HandleRole, SEC_PLAYER, Console::Yes },
             { "gankers", HandleGankers, SEC_GAMEMASTER, Console::Yes },
+            { "bot", HandleBot, SEC_GAMEMASTER, Console::No },
             { "reload", HandleReload, SEC_GAMEMASTER, Console::Yes },
             { "party", partyCommandTable },
         };
@@ -5927,6 +6017,36 @@ public:
 
         group->ChangeLeader(player->GetGUID());
         handler->PSendSysMessage("You lead {} now. Leave the group to let it play on its own again.", party->name);
+        return true;
+    }
+
+    // .autoalt bot: the role, temperament, and mode of the targeted random bot.
+    static bool HandleBot(ChatHandler* handler)
+    {
+        Player* bot = handler->getSelectedPlayer();
+        if (!bot || !sRandomPlayerbotMgr.IsRandomBot(bot))
+        {
+            handler->SendSysMessage("Target a random bot first.");
+            return true;
+        }
+
+        using TofuPopulation::Role;
+        std::pair<Role, char const*> const roles[] = {{Role::NORMAL, "normal"},         {Role::GANKER, "ganker"},
+                                                      {Role::ASSASSIN, "assassin"},     {Role::ROLEPLAYER, "roleplayer"},
+                                                      {Role::ELITE, "elite"},           {Role::ADVENTURER, "adventurer"}};
+        ObjectGuid::LowType const guid = bot->GetGUID().GetCounter();
+        std::string role = "none (no place in the fixed population)";
+        for (auto const& [value, name] : roles)
+            if (TofuPopulation::HasRole(guid, value))
+                role = name;
+
+        std::string const temperament = TofuTemperament::Describe(guid);
+        std::string const mode = TofuModes::Describe(guid);
+        handler->PSendSysMessage("{} (level {}): role {}.", bot->GetName(), bot->GetLevel(), role);
+        handler->PSendSysMessage("  Temperament: {}. PvP {}.", temperament.empty() ? "none" : temperament,
+                                 bot->IsPvP() ? "on" : "off");
+        handler->PSendSysMessage("  Mode: {}{}.", mode.empty() ? "none" : mode,
+                                 TofuAutonomousAlt::IsHunting(bot) ? ", on a hunt" : "");
         return true;
     }
 

@@ -288,7 +288,14 @@ AutonomousAltBots.Multibox.TakeLead = 0
 #   AssassinGuild           - guild name of the assassins ("" = none)
 #   MapHuntRange            - yards around a map ganker in which it looks for a victim, on its own map
 #   Assassin.Hardcore.LevelWindow - an assassin attacks a Hardcore victim at most this many levels above or below it
-#   Assassin.MaxPerVictim   - assassins that may hunt one victim at a time
+#   Assassin.MaxPerVictim   - assassins that may hunt one victim at a time; an assassin claims its victim before it travels
+#   Assassin.TargetAltbots  - 1 = assassins also hunt players' altbots and autonomous alts; 0 = not
+#   Assassin.TargetRandomBots - 1 = assassins also hunt random bots; 0 = not (both 0: only characters a human plays)
+# With Playerbots.TofuTemperament.Enable = 1, a random ganker's disposition decides which levels it attacks (MaxLevelsBelow,
+# the Hardcore windows, MaxDeaths, and FleeHealthPct then hold for alts only), and no ganker attacks a character
+# Playerbots.TofuTemperament.LevelCap or more levels below it. With Playerbots.TofuModes.Enable = 1, random gankers hunt
+# only in their Hunting mode, map gankers travel to a victim on their own map, and ZoneMinutes and ScanSeconds hold for
+# alts only.
 #   MaxLevelsBelow          - a victim is from 0 to this many levels below the ganker, never above
 #   Hardcore.MaxLevelsAbove - a Hardcore victim (mod-challenge-modes) is attacked only when the ganker is at most this
 #   Hardcore.MaxLevelsBelow   many levels above it and at most this many levels below it; Hardcore victims are only
@@ -319,6 +326,8 @@ AutonomousAltBots.Gank.AssassinGuild = "The Dark Brotherhood"
 AutonomousAltBots.Gank.MapHuntRange = 1000
 AutonomousAltBots.Gank.Assassin.Hardcore.LevelWindow = 1
 AutonomousAltBots.Gank.Assassin.MaxPerVictim = 1
+AutonomousAltBots.Gank.Assassin.TargetAltbots = 1
+AutonomousAltBots.Gank.Assassin.TargetRandomBots = 1
 
 # Extra detail in the worldserver log.
 AutonomousAltBots.VerboseLogging = 0

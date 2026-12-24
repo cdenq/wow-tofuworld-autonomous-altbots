@@ -3,6 +3,22 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.47] - 2026-12-24 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- `.autoalt bot` (GM): role, temperament, and mode of the targeted random bot.
+- `Gank.Assassin.TargetAltbots` and `Gank.Assassin.TargetRandomBots`: whether assassins hunt bots.
+
+### Changed
+
+- With the fork's `Playerbots.TofuModes.Enable = 1`, random gankers hunt only in their Hunting mode, and map gankers travel to a victim on their own map.
+- With the fork's `Playerbots.TofuTemperament.Enable = 1`, a random ganker's disposition decides whom it attacks, and it keeps the stock pvp strategy on a hunt.
+
+### Fixed
+
+- An assassin claims its victim before it travels, so several no longer come for the same one, and it looks for that victim within `Gank.MapHuntRange`. It skips a victim whose nearest graveyard is farther away than that.
+
 ## [1.0.1-tofu.46] - 2026-12-23 (Tofu Worldview fork, branch tofu)
 
 ### Added
