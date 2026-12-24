@@ -46,6 +46,7 @@
 #include "AccountMgr.h"
 #include "EquipAction.h"
 #include "TofuBotItems.h"
+#include "TofuGearRules.h"
 #include "Timer.h"
 #include "GameGraveyard.h"
 #include "GameObject.h"
@@ -3625,26 +3626,6 @@ float RewardUpgradeGain(Player* alt, PlayerbotAI* altAI, StatsWeightCalculator& 
     return gain > 0.0f ? gain : 0.0f;
 }
 
-// Multibox.Gear: gear an alt may put on is soulbound (worn before, bind on pickup, quest and dungeon gear, account-bound)
-// or has no binding at all (most white and gray gear). Bind on equip and bind on use items that are not yet bound are
-// never worn: they stay in the bags for the guild bank. A bind on pickup item is bound only once stored, so the test
-// items the gear checks create from a template are judged by the template's binding.
-bool IsWearableBinding(Item const* item)
-{
-    if (item->IsSoulBound() || item->IsBoundAccountWide())
-        return true;
-    switch (item->GetTemplate()->Bonding)
-    {
-        case NO_BIND:
-        case BIND_WHEN_PICKED_UP:
-        case BIND_QUEST_ITEM:
-        case BIND_QUEST_ITEM1:
-            return true;
-        default:
-            return false;
-    }
-}
-
 // Multibox.Gear: an item that reached an alt's bags (loot, a roll it won, any quest reward) is worn at once when it
 // raises the alt's stat score, by the same test as turn-in rewards (any armor type it can wear, no 10% margin).
 void MultiboxItemReceived(Player* main, ObjectGuid altGuid, ObjectGuid itemGuid)
@@ -3661,7 +3642,7 @@ void MultiboxItemReceived(Player* main, ObjectGuid altGuid, ObjectGuid itemGuid)
     if (!item || item->IsEquipped())
         return;
     ItemTemplate const* proto = item->GetTemplate();
-    if (!proto || proto->InventoryType == INVTYPE_NON_EQUIP || !IsWearableBinding(item))
+    if (!proto || proto->InventoryType == INVTYPE_NON_EQUIP || !TofuGearRules::MayWear(alt, item))
         return;
 
     PlayerbotAI* altAI = GET_PLAYERBOT_AI(alt);
@@ -5351,14 +5332,15 @@ public:
         QueueReceivedItem(player, item);
     }
 
-    // Multibox.Gear: a multibox alt never puts on bind on equip or bind on use gear that is not yet bound. This also
+    // Multibox.Gear: a multibox alt puts on only what its player's rule allows (TofuGearRules: soulbound gear and gear
+    // that never binds, also gear handed to it in a trade, or anything); the rest stays in the bags. This also
     // stops playerbots' own gear check (its item usage test calls this hook through PlayerbotAI::CanEquipItem) and the
     // turn-in reward pick. Gear already worn at login is never touched (not_loading is false then), and what the player
     // equips on the bot by hand (the inventory window) is his choice.
     bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& /*dest*/, Item* pItem, bool /*swap*/,
                               bool not_loading) override
     {
-        if (!g_Config.multiboxGear || !not_loading || !pItem || IsWearableBinding(pItem))
+        if (!g_Config.multiboxGear || !not_loading || !pItem || TofuGearRules::MayWear(player, pItem))
             return true;
         return TofuBotItems::IsOrderedEquip(player) || !TofuAutonomousAlt::IsMultiboxAlt(player);
     }
