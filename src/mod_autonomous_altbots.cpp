@@ -89,6 +89,7 @@
 #include "TofuQuestReward.h"
 #include "TofuQuestVersions.h"
 #include "TofuTemperament.h"
+#include "TravelMgr.h"
 #include "World.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
@@ -117,7 +118,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.47";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.48";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -201,7 +202,7 @@ struct AutonomousAltConfig
     // players (the rule is in the playerbots fork).
     bool gankEnable = false;
     uint32 gankZoneMs = 15 * MINUTE * IN_MILLISECONDS;  // a hunt moves to a new ground after this long
-    uint32 gankIdleMs = 3 * MINUTE * IN_MILLISECONDS;   // or after this long with no victim in range
+    uint32 gankIdleMs = 3 * MINUTE * IN_MILLISECONDS;   // or after this long with no victim in range (alts)
     uint32 gankMaxDeaths = 3;                           // or after this many deaths
     uint32 gankScanMs = 60 * IN_MILLISECONDS;           // with no victim anywhere: quest, and look again after this
     uint32 gankRandomBotPct = 25;  // share of the random-bot count kept as gankers (0: no random-bot gankers)
@@ -315,6 +316,7 @@ struct GankHunt
     uint32 waitSince = 0;
     uint32 mapId = 0;
     std::string ground;        // zone name, for status and the log
+    std::unordered_set<ObjectGuid::LowType> unreachable;  // victims a map ganker could not ride to
 };
 
 std::unordered_set<ObjectGuid::LowType> g_Gankers;
@@ -538,7 +540,6 @@ void LoadConfig()
         sConfigMgr->GetOption<std::string>("AutonomousAltBots.Gank.MapGankerGuild", "Clanker Gankers");
     g_Config.gankAssassinGuild =
         sConfigMgr->GetOption<std::string>("AutonomousAltBots.Gank.AssassinGuild", "The Dark Brotherhood");
-    gank.mapHuntRange = sConfigMgr->GetOption<float>("AutonomousAltBots.Gank.MapHuntRange", 1000.0f);
     gank.assassinHardcoreWindow =
         sConfigMgr->GetOption<uint32>("AutonomousAltBots.Gank.Assassin.Hardcore.LevelWindow", 1);
     gank.assassinTargetAltbots =
@@ -2570,43 +2571,35 @@ bool StartHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, u
     return true;
 }
 
-// A map ganker never travels to hunt: it hunts when a victim is within MapHuntRange on its own map.
-bool StartMapHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, uint32 now)
-{
-    Player* target = nullptr;
-    uint32 count = 0;
-    for (Player* candidate : world)
-        if (TofuAutonomousAlt::IsGankVictim(bot, candidate, true))
-        {
-            ++count;
-            if (!target)
-                target = candidate;
-        }
+// Farther than this from its victim, an assassin does not ride but starts from a flight master again; a victim with no
+// flight master this close is not hunted.
+constexpr float ASSASSIN_MAX_RIDE = 3000.0f;
 
-    if (!target)
+// Brings an assassin to the flight master nearest the victim that its own faction can use, unless `onlyIfCloser` and it
+// is as close already. False when there is none within ASSASSIN_MAX_RIDE of the victim or the teleport fails.
+bool TravelToVictim(Player* bot, Player* victim, bool onlyIfCloser)
+{
+    WorldPosition const position(victim);
+    float const own = bot->GetMapId() == victim->GetMapId() ? bot->GetExactDist2d(victim) : std::numeric_limits<float>::max();
+    TravelMgr::FlightMasterInfo const* master = sTravelMgr.GetNearestRideableFlightMaster(bot->GetTeamId(), position);
+    float const fromMaster = master ? position.GetExactDist2d(master->pos) : std::numeric_limits<float>::max();
+
+    if (onlyIfCloser && own <= std::min(fromMaster, ASSASSIN_MAX_RIDE))
+        return true;
+    if (fromMaster > ASSASSIN_MAX_RIDE)
         return false;
 
-    hunt = GankHunt();
-    hunt.hunting = true;
-    hunt.since = now;
-    hunt.lastVictimAt = now;
-    hunt.mapId = bot->GetMapId();
-    hunt.ground = ZoneName(bot->GetZoneId());
-    TofuAutonomousAlt::SetHunting(bot->GetGUID().GetCounter(), true);
-    LOG_INFO("module", "mod-autonomous-altbots: map ganker {} hunts in {} ({} target(s) in range)", bot->GetName(),
-             hunt.ground, count);
-    return true;
+    return bot->TeleportTo(master->pos);
 }
 
-// An assassin's hunt, and with modes on (TofuModes) also a map ganker's: a random victim, on any open-world map for an
-// assassin (players first), on its own map for a map ganker. An assassin claims its victim before it travels, so no
-// other assassin comes for the same one. The bot travels to the friendly or neutral graveyard nearest the victim, and
-// only when that is within MapHuntRange of the victim; it does not travel when it already is that close.
-bool StartRandomHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, uint32 now, bool assassin)
+// Claims a random victim for a random ganker: in the zone it is in for a map ganker, which rides there; anywhere in the
+// open world for an assassin (players first), which travels to a flight master first. False when there is none.
+bool ClaimRandomVictim(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, bool assassin)
 {
     std::vector<Player*> victims;
     for (Player* candidate : world)
-        if ((assassin || candidate->GetMapId() == bot->GetMapId()) &&
+        if ((assassin || TofuAutonomousAlt::IsInGankZone(bot, candidate)) &&
+            !hunt.unreachable.contains(candidate->GetGUID().GetCounter()) &&
             TofuAutonomousAlt::IsGankVictim(bot, candidate, false) &&
             !TofuAutonomousAlt::IsGankTargetTaken(bot, candidate))
             victims.push_back(candidate);
@@ -2616,45 +2609,89 @@ bool StartRandomHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& wo
         std::stable_partition(victims.begin(), victims.end(),
                               [](Player* victim) { return IsRealPlayer(victim) || IsSelfBot(victim); });
 
-    ObjectGuid::LowType const guid = bot->GetGUID().GetCounter();
-    float const range = TofuAutonomousAlt::GetGankSettings().mapHuntRange;
     for (Player* victim : victims)
     {
-        uint32 const mapId = victim->GetMapId();
-        bool const alreadyThere = bot->GetMapId() == mapId && bot->IsWithinDist(victim, range);
-        GraveyardStruct const* grave = nullptr;
-        if (!alreadyThere)
-        {
-            grave = sGraveyard->GetClosestGraveyard(mapId, victim->GetPositionX(), victim->GetPositionY(),
-                                                    victim->GetPositionZ(), bot->GetTeamId(), victim->GetAreaId(),
-                                                    victim->GetZoneId(), bot->getClass() == CLASS_DEATH_KNIGHT);
-            if (!grave || grave->Map != mapId || !victim->IsWithinDist3d(grave->x, grave->y, grave->z, range))
-                continue;
-        }
-
         if (!TofuAutonomousAlt::ClaimGankTarget(bot, victim))
             continue;
 
-        if (grave && !bot->TeleportTo(grave->Map, grave->x, grave->y, grave->z, bot->GetOrientation()))
+        if (assassin && !TravelToVictim(bot, victim, true))
         {
-            TofuAutonomousAlt::ReleaseGankTarget(guid);
-            return false;
+            TofuAutonomousAlt::ReleaseGankTarget(bot->GetGUID().GetCounter());
+            continue;
         }
 
-        hunt = GankHunt();
-        hunt.hunting = true;
-        hunt.since = now;
-        hunt.lastVictimAt = now;
-        hunt.mapId = mapId;
+        hunt.mapId = victim->GetMapId();
         hunt.ground = ZoneName(victim->GetZoneId());
-        TofuAutonomousAlt::SetHunting(guid, true);
-        TofuModes::OnHuntStarted(guid);
         LOG_INFO("module", "mod-autonomous-altbots: {} {} hunts {} in {} ({} possible target(s))",
                  TierName(TofuAutonomousAlt::GetGankTier(bot)), bot->GetName(), victim->GetName(), hunt.ground,
                  victims.size());
         return true;
     }
     return false;
+}
+
+bool StartRandomHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, uint32 now, bool assassin)
+{
+    hunt = GankHunt();
+    if (!ClaimRandomVictim(bot, hunt, world, assassin))
+        return false;
+
+    ObjectGuid::LowType const guid = bot->GetGUID().GetCounter();
+    hunt.hunting = true;
+    hunt.since = now;
+    TofuAutonomousAlt::SetHunting(guid, true);
+    TofuModes::OnHuntStarted(guid);
+    return true;
+}
+
+// One check of a random ganker's hunt. It keeps its victim, also while that one cannot be attacked (on a flight, in a
+// city, dead, not flagged), and looks for another only when the victim is gone for good: logged out, no longer prey, or
+// for a map ganker out of the zone or out of reach. Returns why the hunt is over, or nullptr.
+char const* UpdateRandomHunt(Player* bot, GankHunt& hunt, std::vector<Player*> const& world, bool assassin)
+{
+    ObjectGuid::LowType const guid = bot->GetGUID().GetCounter();
+    TofuAutonomousAlt::GankClaim const claim = TofuAutonomousAlt::GetGankClaim(guid);
+    if (claim.victim && TofuTemperament::HasHadEnough(bot, claim.victim))
+        return "had enough of its target";
+
+    if (!assassin && bot->GetMapId() != hunt.mapId && !bot->IsBeingTeleported())
+        return "left the map";
+
+    Player* victim = claim.victim ? FindConnectedCharacter(claim.victim) : nullptr;
+    bool keep = victim && TofuAutonomousAlt::IsGankPrey(bot, victim);
+    if (keep && !assassin)
+    {
+        if (victim->IsInWorld() && victim->GetZoneId() != claim.zoneId)
+            keep = false;
+        else if (claim.stuck)
+        {
+            hunt.unreachable.insert(victim->GetGUID().GetCounter());
+            keep = false;
+        }
+    }
+
+    if (keep)
+    {
+        if (assassin && ReadyToTravel(bot) && TofuAutonomousAlt::CanReachGankVictim(victim))
+        {
+            bool const tooFar = bot->GetMapId() != victim->GetMapId() || bot->GetExactDist2d(victim) > ASSASSIN_MAX_RIDE;
+            if ((tooFar || claim.stuck) && TravelToVictim(bot, victim, false))
+            {
+                TofuAutonomousAlt::SetGankRideStuck(guid, false);
+                hunt.mapId = victim->GetMapId();
+                hunt.ground = ZoneName(victim->GetZoneId());
+                LOG_INFO("module", "mod-autonomous-altbots: assassin {} travels to {} in {} again", bot->GetName(),
+                         victim->GetName(), hunt.ground);
+            }
+        }
+        return nullptr;
+    }
+
+    TofuAutonomousAlt::ReleaseGankTarget(guid);
+    if (!ReadyToTravel(bot))
+        return nullptr;  // the next check looks for another victim
+
+    return ClaimRandomVictim(bot, hunt, world, assassin) ? nullptr : "no targets left";
 }
 
 // The two ganker guilds by name; pushed to the playerbots fork (the guild IDs are the random-bot roster there).
@@ -3152,32 +3189,31 @@ void ProcessGankers(bool active)
         bool const assassin = tier == TofuAutonomousAlt::GankTier::ASSASSIN;
         if (hunt.hunting)
         {
-            for (Player* candidate : world)
-                if (TofuAutonomousAlt::IsGankVictim(bot, candidate, true))
-                {
-                    hunt.lastVictimAt = now;
-                    break;
-                }
-
-            if (bot->GetMapId() != hunt.mapId && !bot->IsBeingTeleported())
-                EndHunt(bot, hunt, "left the map");
+            char const* over = nullptr;
+            if (!TofuAutonomousAlt::IsHunting(bot))
+                over = "gave up after a death";
             else if (!TofuTemperament::Applies(bot) && hunt.deaths >= g_Config.gankMaxDeaths)
-                EndHunt(bot, hunt, "died too often");
-            else if (assassin && !modes && getMSTimeDiff(hunt.since, now) >= g_Config.gankZoneMs)
-                EndHunt(bot, hunt, "time to move on");
-            else if (getMSTimeDiff(hunt.lastVictimAt, now) >= g_Config.gankIdleMs)
-                EndHunt(bot, hunt, "no targets left");
+                over = "died too often";
+            else if (!modes && getMSTimeDiff(hunt.since, now) >= g_Config.gankZoneMs)
+                over = "time to move on";
             else
+                over = UpdateRandomHunt(bot, hunt, world, assassin);
+
+            if (!over)
             {
                 ApplyRandomHunt(bot);
                 continue;
             }
+            EndHunt(bot, hunt, over);
 
             if (modes)
-            {
                 TofuModes::OnHuntEnded(guid);
-                continue;
+            else
+            {
+                hunt.waiting = true;
+                hunt.waitSince = now;
             }
+            continue;
         }
 
         if (hunt.waiting && getMSTimeDiff(hunt.waitSince, now) < g_Config.gankScanMs)
@@ -3186,13 +3222,11 @@ void ProcessGankers(bool active)
         if (!ReadyToTravel(bot))
             continue;
 
-        bool const started = assassin || modes ? StartRandomHunt(bot, hunt, world, now, assassin)
-                                               : StartMapHunt(bot, hunt, world, now);
-        if (started)
+        if (StartRandomHunt(bot, hunt, world, now, assassin))
             ApplyRandomHunt(bot);
         else if (modes)
             TofuModes::OnHuntEnded(guid);
-        else if (assassin)
+        else
         {
             hunt.waiting = true;
             hunt.waitSince = now;

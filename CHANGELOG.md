@@ -3,6 +3,18 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.48] - 2026-12-24 (Tofu Worldview fork, branch tofu)
+
+### Changed
+
+- An assassin teleports to the flight master nearest its victim that its own faction can use, instead of a graveyard, and rides from there. It starts from a flight master again when the victim is on another map or more than 3,000 yards away, or when it gets stuck.
+- A map ganker hunts only in the zone it is in, claims its victim (one map ganker per victim), rides to it, and never teleports.
+- A random ganker keeps its victim while that one is on a flight, in a city, dead, or not flagged. The hunt ends when the ganker has had enough of it, when its hunting time is over, or when nobody is left to hunt.
+
+### Removed
+
+- `Gank.MapHuntRange`.
+
 ## [1.0.1-tofu.47] - 2026-12-24 (Tofu Worldview fork, branch tofu)
 
 ### Added
