@@ -45,6 +45,7 @@
 
 #include "AccountMgr.h"
 #include "EquipAction.h"
+#include "TofuBotItems.h"
 #include "Timer.h"
 #include "GameGraveyard.h"
 #include "GameObject.h"
@@ -4408,6 +4409,12 @@ void SellJunkFor(Player* alt, uint32& sold, uint32& money)
         // Items another module holds for the bot (the weapons a fishing bot put away for its pole) are never sold.
         if (TofuAutonomousAlt::IsHeldItem(alt, item))
             continue;
+        // What the player marked for sale in the inventory window goes, whatever the rules below say.
+        if (proto->SellPrice && TofuBotItems::IsMarkedToSell(alt, item))
+        {
+            toSell.push_back(item);
+            continue;
+        }
         if (IsProfessionTool(proto))
             continue;
         if (!proto->SellPrice || proto->Class == ITEM_CLASS_QUEST)
@@ -4645,6 +4652,9 @@ void GuildBankDepositFor(Guild* guild, Player* alt, uint32& deposited, uint32& f
             continue;
         // Items another module holds for the bot (the weapons a fishing bot put away for its pole) are never deposited.
         if (TofuAutonomousAlt::IsHeldItem(alt, item))
+            continue;
+        // Marked for sale by the player: it waits in the bags for a vendor.
+        if (TofuBotItems::IsMarkedToSell(alt, item))
             continue;
 
         // Healing and mana potions and bandages: keep ConsumableKeep of each, deposit the rest. Other consumables take the general rule below.
@@ -5343,13 +5353,14 @@ public:
 
     // Multibox.Gear: a multibox alt never puts on bind on equip or bind on use gear that is not yet bound. This also
     // stops playerbots' own gear check (its item usage test calls this hook through PlayerbotAI::CanEquipItem) and the
-    // turn-in reward pick. Gear already worn at login is never touched (not_loading is false then).
+    // turn-in reward pick. Gear already worn at login is never touched (not_loading is false then), and what the player
+    // equips on the bot by hand (the inventory window) is his choice.
     bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& /*dest*/, Item* pItem, bool /*swap*/,
                               bool not_loading) override
     {
         if (!g_Config.multiboxGear || !not_loading || !pItem || IsWearableBinding(pItem))
             return true;
-        return !TofuAutonomousAlt::IsMultiboxAlt(player);
+        return TofuBotItems::IsOrderedEquip(player) || !TofuAutonomousAlt::IsMultiboxAlt(player);
     }
 
     // World thread (CMSG_GROUP_INVITE is thread-unsafe). The core refuses an invite to anyone already in a group, and a party member is always in its party group, so a real player who may invite the member (who may control it, or any real player with Invite.AnyPlayer) takes it out first.
