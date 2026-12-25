@@ -120,7 +120,7 @@ using namespace Acore::ChatCommands;
 namespace
 {
 constexpr char SETTING_SOURCE[] = "mod_autonomous_altbots";
-constexpr char MODULE_VERSION[] = "1.0.1-tofu.49";
+constexpr char MODULE_VERSION[] = "1.0.1-tofu.50";
 constexpr uint32 SETTING_ENABLED = 0;
 constexpr uint32 SETTING_ROLE = 1;  // 0 normal, 1 gank
 constexpr uint32 ROLE_GANK = 1;
@@ -196,6 +196,7 @@ struct AutonomousAltConfig
     std::vector<uint8> multiboxGuildBankTabs = { 0, 1 };  // guild bank tabs (0 = first) tried in this order
     uint32 multiboxConsumableKeep = 20;                   // healing and mana potions and bandages kept per item; 0 = no limit
     bool multiboxGear = false;  // equip upgrades from loot, rolls, and every quest reward at once; never unbound BoE
+    bool multiboxGuildBankQuestStarters = false;  // the guild bank deposit takes unbound items that start a quest
     bool multiboxGuildBankGold = false;  // at the guild bank, deposit or withdraw gold to each bot's keep amount
     bool multiboxTakeLead = false;  // the first player back online, and the first to bring altbots, get the group lead
 
@@ -465,6 +466,7 @@ void LoadConfig()
     g_Config.multiboxGuildBank = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.GuildBank", true);
     g_Config.multiboxConsumableKeep = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Multibox.ConsumableKeep", 20);
     g_Config.multiboxGear = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.Gear", false);
+    g_Config.multiboxGuildBankQuestStarters = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.GuildBankQuestStarters", false);
     g_Config.multiboxGuildBankGold = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.GuildBankGold", false);
     g_Config.multiboxTakeLead = sConfigMgr->GetOption<bool>("AutonomousAltBots.Multibox.TakeLead", false);
     g_Config.multiboxGuildBankTabs.clear();
@@ -4614,6 +4616,12 @@ void MultiboxGuildBankGold(Guild* guild, Player* alt)
     }
 }
 
+// A Quest class item the guild bank deposit takes anyway (Multibox.GuildBankQuestStarters): one that starts a quest, such as Sealed Vial of Poison 46004, a finished Darkmoon deck, or Battered Hilt 50379, unless a quest the alt holds uses it. The caller has already ruled out bound items, and an alt that takes the quest later gets the item with it when the quest needs it (GiveQuestStarterItem).
+bool IsDepositableQuestStarter(Player* alt, ItemTemplate const* proto)
+{
+    return g_Config.multiboxGuildBankQuestStarters && proto->StartQuest && !OtherQuestUsesItem(alt, proto->ItemId, 0);
+}
+
 // Deposits one bot's unbound items of white quality or better into the configured guild bank tabs of `guild`, keeping
 // ammo, class reagents, profession tools, quest items, temporary items, some potions and bandages, and gear it would
 // equip; then, with Multibox.GuildBankGold, moves its gold to its keep amount. `deposited` and `failed` count items.
@@ -4650,7 +4658,8 @@ void GuildBankDepositFor(Guild* guild, Player* alt, uint32& deposited, uint32& f
         }
 
         if (proto->Quality < ITEM_QUALITY_NORMAL || item->IsSoulBound() || item->IsBoundAccountWide() ||
-            proto->Class == ITEM_CLASS_QUEST || proto->Class == ITEM_CLASS_PROJECTILE || proto->Duration ||
+            (proto->Class == ITEM_CLASS_QUEST && !IsDepositableQuestStarter(alt, proto)) ||
+            proto->Class == ITEM_CLASS_PROJECTILE || proto->Duration ||
             IsProfessionTool(proto) || g_VendorTradeGoods.contains(proto->ItemId) ||
             item->IsConjuredConsumable() || item->IsRefundable() || reagents.contains(proto->ItemId))
             continue;

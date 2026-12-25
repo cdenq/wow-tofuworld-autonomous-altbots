@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## [1.0.1-tofu.50] - 2026-12-24 (Tofu Worldview fork, branch tofu)
+
+### Added
+
+- `Multibox.GuildBankQuestStarters` (default 0): the guild bank deposit also takes unbound quest items that start a quest, such as Sealed Vial of Poison, finished Darkmoon decks, and Battered Hilt, unless a quest the bot holds uses the item.
+
 ## [1.0.1-tofu.49] - 2026-12-24 (Tofu Worldview fork, branch tofu)
 
 ### Changed

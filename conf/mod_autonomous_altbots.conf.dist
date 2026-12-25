@@ -231,6 +231,7 @@ AutonomousAltBots.Hearth.MaxInnDistance = 1500
 #                   quest items, up to ConsumableKeep of each healing potion, mana potion, and bandage they can use,
 #                   and gear they would equip; gold only with GuildBankGold
 #   GuildBankTabs - guild bank tabs to deposit into, tried in order (1 = first tab)
+#   GuildBankQuestStarters - 1 = the deposit also takes unbound quest items that start a quest (Sealed Vial of Poison, finished Darkmoon decks, Battered Hilt), except one that a quest in the bot's log uses. 0 = off: every quest item stays with the bot
 #   ConsumableKeep - healing potions, mana potions, and bandages a bot can use that it keeps per item at the guild bank
 #                   deposit (0 = keep all of them); food, drink, elixirs, flasks, scrolls, and other consumables are
 #                   deposited. At a vendor he opens only bound consumables beyond this many per item are sold (0 = none)
@@ -264,6 +265,7 @@ AutonomousAltBots.Multibox.AmmoTarget = 1000
 AutonomousAltBots.Multibox.ReagentTarget = 20
 AutonomousAltBots.Multibox.GuildBank = 1
 AutonomousAltBots.Multibox.GuildBankTabs = "1,2"
+AutonomousAltBots.Multibox.GuildBankQuestStarters = 0
 AutonomousAltBots.Multibox.ConsumableKeep = 20
 AutonomousAltBots.Multibox.Gear = 0
 AutonomousAltBots.Multibox.GuildBankGold = 0
