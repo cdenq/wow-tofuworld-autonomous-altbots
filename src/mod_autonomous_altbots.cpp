@@ -5488,7 +5488,7 @@ public:
             { "goldkeep", HandleGoldKeep, SEC_PLAYER, Console::Yes },
             { "role", HandleRole, SEC_PLAYER, Console::Yes },
             { "gankers", HandleGankers, SEC_GAMEMASTER, Console::Yes },
-            { "bot", HandleBot, SEC_GAMEMASTER, Console::No },
+            { "bot", HandleBot, SEC_PLAYER, Console::No },
             { "reload", HandleReload, SEC_GAMEMASTER, Console::Yes },
             { "party", partyCommandTable },
         };
