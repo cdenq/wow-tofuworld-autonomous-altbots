@@ -46,7 +46,7 @@ AutonomousAltBots.Restock.VendorSearchDistance = 3000
 
 # Challenge modes, read from the character's player settings under SettingSource (mod-challenge-modes). Indexes match
 # mod-challenge-modes (-1 turns that check off). A challenge counts while its setting is on.
-#   Quest Only - the alt does not use the grind strategy (kill XP is 0 for it), so it spends its time on quests
+#   Wayfarer - the alt does not use the grind strategy (kill XP is 0 for it), so it spends its time on quests
 #   Hardcore   - the alt cannot be turned on while Hardcore is active, unless AllowHardcore = 1
 #   Dead flag  - a character that died on Hardcore is never logged in; an autonomous alt that dies on Hardcore is
 #                turned off and logged out at once, even with AllowHardcore = 1
@@ -67,9 +67,9 @@ AutonomousAltBots.Hardcore.FleeHealthPct = 30
 AutonomousAltBots.Hardcore.MaxLevelsAbove = 2
 
 # Challenge grouping side for parties: a party is all characters with any of these mod-challenge-modes indexes active
-# or none. Default: Hardcore, Self Crafted, Green Quality, Quest Only, and One Rate (not
+# or none. Default: Hardcore, Self-Made, Threadbare, Wayfarer, The Long Road, and Exiled (not
 # Progression, which mod-challenge-modes lets group with anyone). Must match mod-challenge-modes' grouping rule.
-AutonomousAltBots.Challenge.RestrictingIndexes = "0,2,3,6,9"
+AutonomousAltBots.Challenge.RestrictingIndexes = "0,2,3,6,9,14"
 
 # Strangers. Requires the Tofu fork of mod-playerbots at the matching commit.
 #   Whisper.Enable          - 1: an alt playing on its own (no real player as its master) answers a whisper from a real player who may not control it (not its account, guild with Playerbots.AllowGuildBots, a linked account, or a GM) with Whisper.Message and takes no command from it. People who may control it, and the player it follows as an altbot, still give it whisper commands.
@@ -92,7 +92,7 @@ AutonomousAltBots.Party.EliteMinMembers = 3
 AutonomousAltBots.Party.PresentRange = 100
 AutonomousAltBots.Party.RegroupDistance = 300
 
-# Self Crafted (mod-challenge-modes Self Crafted, index SelfCraftedIndex). Requires
+# Self-Made (mod-challenge-modes Self-Made, index SelfCraftedIndex). Requires
 # the Tofu fork of mod-playerbots at the matching commit.
 #   Enable                - 1: the alt learns its class's professions into free primary slots (existing professions are
 #                           kept and used), pays trainer costs and buys vendor recipes, crafts toward the best upgrade
